@@ -114,10 +114,29 @@ function check() {
   // Ищем по исходнику без комментариев, а не по `code`: stripNonCode вырезает
   // строковые литералы, а искомое значение как раз литерал. Комментарии всё
   // равно убираем — упоминание в комментарии проверкой считаться не должно.
-  if (!/credentials\s*:\s*["']omit["']/.test(stripComments(swSource))) {
+  // С 0.2.3 credentials передаётся параметром: лента запрашивается анонимно
+  // ("omit"), а "include" допустим ровно в одном месте — в ответе на
+  // антибот-проверку портала (см. fetchFeedText и docs/privacy-policy.md).
+  const noComments = stripComments(swSource);
+  if (!/fetchPortalText\(\s*url\s*,\s*["']omit["']\s*\)/.test(noComments)) {
     problems.push(
-      `${swName}: в запросе ленты нет credentials: "omit" — cookie пользователя уйдут на портал. Это обещано в docs/privacy-policy.md.`
+      `${swName}: лента запрашивается не с credentials "omit" — cookie пользователя уйдут на портал. Это обещано в docs/privacy-policy.md.`
     );
+  }
+  // Оба "include" — после того как анонимный запрос получил страницу Anubis:
+  // повтор за лентой (fetchPortalText(url, "include")) и ответ на задачу.
+  const includes = noComments.match(/["']include["']/g) || [];
+  const fn = (/async function fetchFeedText[\s\S]*?\n}\n/.exec(noComments) || [""])[0];
+  const fnIncludes = fn.match(/["']include["']/g) || [];
+  const afterAnubis = fn.split(/if\s*\(\s*!isAnubisPage\(\s*text\s*\)\s*\)\s*return text;/)[1] || "";
+  if (includes.length !== 2 || fnIncludes.length !== 2 || (afterAnubis.match(/["']include["']/g) || []).length !== 2 ||
+      !/fetchPortalText\(\s*passUrl\s*,\s*["']include["']\s*\)/.test(fn)) {
+    problems.push(
+      `${swName}: credentials "include" допустим только после страницы антибот-проверки внутри fetchFeedText, найдено: ${includes.length}.`
+    );
+  }
+  if (!/credentials\s*[,}]/.test(code) && !/credentials\s*:\s*credentials\b/.test(code)) {
+    problems.push(`${swName}: fetch не берёт credentials из параметра fetchPortalText — проверка выше ничего не гарантирует.`);
   }
   // Ищем именно ВЫЗОВ со скобкой: голое имя есть ещё и в списке импорта,
   // поэтому проверка на идентификатор пропускала удаление самой проверки.

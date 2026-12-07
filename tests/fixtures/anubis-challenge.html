@@ -1,0 +1,81 @@
+<!doctype html><html lang="en"><head><title>Проверяем, что вы не робот</title><link rel="stylesheet" href="/.within.website/x/xess/xess.min.css?cachebuster=v1.27.1-0.20261204090647-7261c4b63c12+dirty"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="noindex,nofollow"><style>
+        body,
+        html {
+            height: 100%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            margin-left: auto;
+            margin-right: auto;
+        }
+
+        .centered-div {
+            text-align: center;
+        }
+
+        #status {
+            font-variant-numeric: tabular-nums;
+        }
+
+        #progress {
+            display: none;
+            width: 90%;
+            width: min(20rem, 90%);
+            height: 2rem;
+            border-radius: 1rem;
+            overflow: hidden;
+            margin: 1rem 0 2rem;
+            outline-offset: 2px;
+            outline: rgba(51, 64, 89, 1) solid 4px;
+        }
+
+        .bar-inner {
+            background-color: rgba(51, 64, 89, 1);
+            height: 100%;
+            width: 0;
+            transition: width 0.25s ease-in;
+        }
+    	</style><script id="anubis_version" type="application/json">"v1.27.1-0.20261204090647-7261c4b63c12+dirty"
+</script><script id="anubis_challenge" type="application/json">{"rules":{"algorithm":"fast","difficulty":5},"challenge":{"issuedAt":"2026-12-07T10:23:50.590527143+03:00","metadata":{"User-Agent":"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36","X-Real-Ip":"192.0.2.1"},"id":"01a24f63-31be-77ff-9d5b-27e03f26f5e6","method":"fast","randomData":"af76a6d6965129dba184bcb9c9b31f7c60a3e29e2320c6de9dbbc070ea46eddd537f23e345050c1e2d68f402d649c4abf3435e75667305715f11a49c49cb7b26","policyRuleHash":"dada216347707b40","difficulty":5,"spent":false}}
+</script><script id="anubis_base_prefix" type="application/json">""
+</script><script id="anubis_public_url" type="application/json">""
+</script></head><body id="top"><script type="ignore"><a href="/.within.website/x/cmd/anubis/api/honeypot/933f248d-d5c4-439c-8051-a856c04c73d8/init">Don't click me</a></script><main><h1 id="title" class="centered-div">Проверяем, что вы не робот</h1><div class="centered-div"><img id="image" style="width:100%;max-width:512px;" src="/.within.website/x/cmd/anubis/static/img/pensive.webp?cacheBuster=v1.27.1-0.20261204090647-7261c4b63c12+dirty"> <img style="display:none;" style="width:100%;max-width:512px;" src="/.within.website/x/cmd/anubis/static/img/happy.webp?cacheBuster=v1.27.1-0.20261204090647-7261c4b63c12+dirty"><br><p id="status">Загрузка страницы...</p><p id="anubis-script-error" style="display:none;">Не удалось загрузить необходимые компоненты страницы. Возможно, сервер временно перегружен. Обновите страницу и повторите попытку</p><script id="anubis-main" defer type="module" src="/.within.website/x/cmd/anubis/static/js/main.mjs?cacheBuster=v1.27.1-0.20261204090647-7261c4b63c12+dirty"></script><script>/*
+@licstart  The following is the entire license notice for the
+JavaScript code in this page.
+
+Copyright (c) 2026 Xe Iaso <xe.iaso@techaro.lol>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+@licend  The above is the entire license notice
+for the JavaScript code in this page.
+
+## Rationale
+
+This script catches `main.mjs` failing to load and re-injects it with
+jittered exponential backoff.
+
+Without this any failures loading `main.mjs` leaves the challenge page
+sitting on the "Loading..." message forever with no error messaging
+outside of the browser console, which is unavailable on mobile browsers.
+
+Disable loading this script at your peril. You have been warned.
+*/
+(()=>{var f=(e,t=750,n=1e4)=>Math.random()*Math.min(n,t*Math.pow(e,2));var d=(e,t={},n=[])=>{let s=typeof e=="function"?e(t):Object.assign(document.createElement(e),t);return Array.isArray(n)||(n=[n]),s.append(...n),s};var i=e=>document.getElementById(e);var _=e=>e.map(i);(()=>{let e=i("anubis-main");if(!e){console.debug("can't find anubis main.mjs element via ID `anubis-main`, bailing");return}let t=e.getAttribute("src");if(!t){console.debug("can't find src attribute of script element `anubis-main`, bailing");return}let n=t.indexOf("?")===-1?"?":"&",s=4,E=750,A=1e4,c=1e4,a=0,l=0,u=()=>window.__anubisBooted===!0,p=()=>{let r=_(["anubis-script-error","status","progress"]);if(r.filter(D=>D==null).length!==0){console.debug("missing one of the following elements: anubis-script-error, status, progress. cannot proceed, bailing.");return}let[o,M,T]=r;o.style.display="block",M.style.display="none",T.style.display="none"},m=r=>()=>{if(u()||r!==l)return;if(l++,a++,a>s){p();return}let o=f(a,E,A);setTimeout(y,o)},y=()=>{if(u())return;let r=m(l),o=d("script",{async:!0,type:"module",src:t+n+"anubisRetry="+a,onerror:r});document.head.appendChild(o),setTimeout(r,c)},b=m(0);e.onerror=b,setTimeout(b,c)})();})();
+</script><div id="progress" role="progressbar" aria-labelledby="status"><div class="bar-inner"></div></div><details><p>Проверка выполняется для защиты ЕИС от автоматизированных запросов</p><p>​</p><p>​</p><p>Для проверки необходимы современные функции JavaScript. Некоторые расширения браузера могут ограничивать их работу. Если проверка не выполняется, временно отключите такие расширения для сайта ЕИС и повторите попытку</p></details><noscript><p>Для выполнения проверки включите JavaScript в настройках браузера</p></noscript><div id="testarea"></div></div><div class="centered-div"><p><a href="/epz/main/public/qa/view.html">Часто задаваемые вопросы</a></p></div><footer><div class="centered-div"><p>​ <a href="https://github.com/TecharoHQ/anubis">Anubis</a> ​ <a href="https://techaro.lol">Techaro</a>. ​.</p><p>​ <a href="https://bsky.app/profile/celphase.bsky.social">CELPHASE</a>.</p><p>​ <code>v1.27.1-0.20261204090647-7261c4b63c12+dirty</code>.</p></div></footer></main></body></html>

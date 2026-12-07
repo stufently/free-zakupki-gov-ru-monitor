@@ -15,6 +15,7 @@
 //     -v "$PWD":/w -v "$PWD/tests":/t -w /t \
 //     -e PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
 //     -e PROXY_SERVER=http://ПРОКСИ:ПОРТ -e PROXY_USER=... -e PROXY_PASS=... \
+//     (или socks5://127.0.0.1:ПОРТ от `ssh -D` с --network host, без USER/PASS) \
 //     mcr.microsoft.com/playwright:v1.60.0-noble \
 //     sh -c 'npm i --silent --no-save playwright-core@1.60.0 && xvfb-run -a node ui-live.cjs'
 
@@ -32,7 +33,10 @@ const POLITE_MS = 2500;
   const ext = process.env.EXT_DIR || '/w/extension';
   const ctx = await chromium.launchPersistentContext('/tmp/ui-' + Date.now(), {
     headless: false,
-    proxy: { server: process.env.PROXY_SERVER, username: process.env.PROXY_USER, password: process.env.PROXY_PASS },
+    // Логин/пароль необязательны: подойдёт и SOCKS5 через ssh -D без авторизации.
+    proxy: process.env.PROXY_USER
+      ? { server: process.env.PROXY_SERVER, username: process.env.PROXY_USER, password: process.env.PROXY_PASS }
+      : { server: process.env.PROXY_SERVER },
     ignoreHTTPSErrors: true,
     viewport: { width: 1280, height: 900 },
     args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--no-sandbox', '--ignore-certificate-errors'],
@@ -68,7 +72,9 @@ const POLITE_MS = 2500;
     await ctx.close();
     process.exit(2);
   }
-  ok('первый запуск не шлёт уведомлений', first.notifs === 0 && first.recent === 0, JSON.stringify({ notifs: first.notifs, recent: first.recent }));
+  // «Недавние» на первом запуске наполняются (до 10 записей, FIRST_RUN_RECENT_CAP
+  // в background.js) — иначе popup выглядит сломанным. Уведомлений при этом нет.
+  ok('первый запуск не шлёт уведомлений', first.notifs === 0 && first.recent > 0 && first.recent <= 10, JSON.stringify({ notifs: first.notifs, recent: first.recent }));
   ok('первый запуск запоминает записи', first.seen > 0 && first.initialized, `seen=${first.seen}, initialized=${first.initialized}`);
   ok('в статусе видно число записей', first.status.lastItemCount > 0, `lastItemCount=${first.status.lastItemCount}`);
 

@@ -18,6 +18,13 @@ import {
   isAllowedFeedUrl,
   FEED_HOST,
 } from "./storage.js";
+import {
+  isAnubisPage,
+  parseChallenge,
+  solveChallenge,
+  buildPassUrl,
+  AnubisError,
+} from "./anubis.js";
 
 const ALARM_NAME = "zakupki-monitor-poll";
 const OFFSCREEN_PATH = "offscreen.html";
@@ -27,6 +34,8 @@ const FETCH_TIMEOUT_MS = 30000;
 // RSS-фиды весят десятки килобайт. 5 МБ — заведомо аномалия (HTML-заглушка,
 // подменённый ответ), парсить такое смысла нет.
 const MAX_FEED_BYTES = 5 * 1024 * 1024;
+// Сколько раз проходить антибот-проверку за одну проверку ленты (см. fetchFeedText).
+const ANUBIS_ATTEMPTS = 4;
 
 // Первый запуск ленты: уведомления не показываем, но наполняем «Недавние» —
 // иначе popup до первой настоящей новой записи выглядит пустым. Полный фид —
@@ -363,7 +372,63 @@ async function checkFeed(feed, state, key) {
 }
 
 async function fetchFeedText(url) {
+  // Обычный путь — анонимный запрос без cookie.
+  const text = await fetchPortalText(url, "omit");
+  if (!isAnubisPage(text)) return text;
+
+  // С декабря 2026 портал закрыл весь сайт, включая RSS, антибот-проверкой
+  // Anubis: вместо ленты приходит страница с задачей proof-of-work. Решаем её
+  // так же, как это сделал бы браузер во вкладке, и отправляем ответ.
+  //
+  // Дальше запросы идут с credentials: "include", иначе проверка невозможна:
+  // задача привязана к cookie, которую сервер ставит вместе со страницей
+  // проверки (при "omit" браузер её не сохраняет, и ответ отвергается с 500),
+  // а после ответа сервер ставит cookie допуска (живёт ~5 минут) и
+  // перенаправляет на ленту. Побочный эффект — с этими запросами уходят и
+  // прочие cookie zakupki.gov.ru из браузера (сессия, если вы залогинены).
+  // Сами cookie расширение не читает и не хранит.
+  //
+  // Первый запрос с cookie — снова за лентой: если допуск, полученный на
+  // прошлой проверке, ещё действует, портал сразу отдаст ленту и решать
+  // ничего не придётся. Иначе он выдаст свежую задачу уже с cookie.
+  //
+  // Круг повторяется не больше ANUBIS_ATTEMPTS раз и только при 5xx на ответе.
+  // У портала несколько экземпляров Anubis без общего хранилища задач:
+  // задачу выдаёт один, ответ может попасть на другой, и тот отвечает 500
+  // «store: key not found» (проверено 07.12.2026). Новый круг — новая задача.
+  // Если ответ принят, а портал снова показывает проверку, повтор бесполезен.
+  for (let attempt = 1; ; attempt++) {
+    const retry = await fetchPortalText(url, "include");
+    if (!isAnubisPage(retry)) return retry;
+
+    const challenge = parseChallenge(retry);
+    const started = Date.now();
+    const solution = solveChallenge(challenge);
+    const passUrl = buildPassUrl(url, challenge, solution, Date.now() - started);
+
+    let passed;
+    try {
+      passed = await fetchPortalText(passUrl, "include");
+    } catch (e) {
+      if (e instanceof HttpError && e.status >= 500 && attempt < ANUBIS_ATTEMPTS) continue;
+      if (e instanceof HttpError && e.status >= 500) {
+        throw new AnubisError(
+          `Антибот-проверка портала дала сбой (${e.message}). Попробуйте позже.`
+        );
+      }
+      throw e;
+    }
+    if (!isAnubisPage(passed)) return passed;
+    throw new AnubisError(
+      "Портал не принял антибот-проверку. Попробуйте позже или откройте zakupki.gov.ru в браузере."
+    );
+  }
+}
+
+async function fetchPortalText(url, credentials) {
   // Проверяем ДО запроса: иначе адрес из настроек ушёл бы на любой сайт.
+  // Для адреса ответа на антибот-проверку это тоже важно: он строится из
+  // данных страницы портала (basePrefix), и не должен уводить на чужой хост.
   if (!isAllowedFeedUrl(url)) throw new ForbiddenUrlError(url);
 
   const ctrl = new AbortController();
@@ -386,9 +451,10 @@ async function fetchFeedText(url) {
         // Лента публичная, cookie для неё не нужны. Пользователь может быть
         // авторизован на портале, и его сессионная cookie не должна уходить
         // с каждой фоновой проверкой. Значение по умолчанию ("same-origin")
-        // при кросс-ориджин запросе тоже их не шлёт, но оно неявное: строка
-        // здесь фиксирует поведение и делает его проверяемым.
-        credentials: "omit",
+        // при кросс-ориджин запросе тоже их не шлёт, но оно неявное: явный
+        // параметр фиксирует поведение и делает его проверяемым. "include"
+        // передаёт только fetchFeedText и только для ответа на антибот-проверку.
+        credentials,
         signal: ctrl.signal,
         headers: { Accept: "application/rss+xml, application/atom+xml, application/xml, text/xml" },
       });
@@ -479,6 +545,9 @@ function describeError(e) {
   }
   if (e instanceof HttpError || /^HTTP \d/.test(raw)) {
     return { kind: "http", message: raw };
+  }
+  if (e instanceof AnubisError) {
+    return { kind: "antibot", message: raw };
   }
   if (e instanceof NetworkError) {
     return {

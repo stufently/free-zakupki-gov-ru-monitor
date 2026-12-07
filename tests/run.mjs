@@ -276,6 +276,106 @@ function fixture(name) {
   assert(feedKey({ url: base }) === feedKey({ url: base + "#a" }), "якорь не должен менять ключ ленты");
 }
 
+// ---- 18. Антибот-проверка Anubis ----------------------------------------
+// С декабря 2026 портал отдаёт вместо ленты страницу Anubis с задачей
+// proof-of-work. Фикстура — настоящая страница с zakupki.gov.ru (IP заменён).
+{
+  const { createHash } = await import("node:crypto");
+  const sha = (s) => createHash("sha256").update(s).digest("hex");
+  const A = await import(join(here, "..", "extension", "anubis.js"));
+  const page = fixture("anubis-challenge.html");
+  const throwsAnubis = (fn) => {
+    try { fn(); } catch (e) { return e instanceof A.AnubisError ? e.message : "другая ошибка: " + e; }
+    return null;
+  };
+
+  // SHA-256 на чистом JS — на всех длинах вокруг границ блока (55/56/64).
+  let shaOk = true;
+  for (let n = 0; n <= 200; n++) {
+    const s = "0123456789abcdef".repeat(13).slice(0, n);
+    if (A.sha256Hex(s) !== sha(s)) { shaOk = false; assert(false, `sha256Hex неверен на длине ${n}`); break; }
+  }
+  assert(shaOk, "sha256Hex совпадает с node:crypto");
+
+  assert(A.isAnubisPage(page), "страница Anubis распознаётся");
+  assert(!A.isAnubisPage(fixture("real-eis-rss.xml")), "настоящая лента не принимается за Anubis");
+  assert(!A.isAnubisPage("<rss><channel><item><description>anubis_challenge</description></item></channel></rss>"),
+    "слово в описании закупки — не страница Anubis");
+  assert(!A.isAnubisPage(""), "пустой ответ — не Anubis");
+  // Признак ищется только в начале ответа: разметка страницы Anubis, процитированная
+  // в описании закупки где-то в глубине большой ленты, ленту не ломает.
+  const bigFeed = "<?xml version=\"1.0\"?><rss><channel>" + "<item><title>x</title></item>".repeat(800) +
+    "<item><description><![CDATA[" + page + "]]></description></item></channel></rss>";
+  assert(bigFeed.indexOf("anubis_challenge") > 16384 && !A.isAnubisPage(bigFeed),
+    "страница Anubis глубоко внутри ленты не делает ленту страницей проверки");
+
+  const ch = A.parseChallenge(page);
+  assert(ch.id === "01a24f63-31be-77ff-9d5b-27e03f26f5e6", `id задачи: ${ch.id}`);
+  assert(ch.difficulty === 5, `сложность: ${ch.difficulty}`);
+  assert(/^[0-9a-f]{128}$/.test(ch.randomData), "randomData извлечён целиком");
+  assert(ch.basePrefix === "", `basePrefix: ${JSON.stringify(ch.basePrefix)}`);
+
+  // Реальная задача: ответ сверен с эталонным хешированием (python hashlib).
+  const sol = A.solveChallenge(ch);
+  assert(sol.nonce === 1866295, `nonce реальной задачи: ${sol.nonce}`);
+  assert(sol.hash === sha(ch.randomData + sol.nonce) && sol.hash.startsWith("00000"), "хеш реальной задачи верен");
+
+  // Каждая сложность, включая нечётные (полубайт в середине байта), и
+  // найденный nonce — первый подходящий, как у браузерного решателя.
+  for (const d of [0, 1, 2, 3, 4]) {
+    for (const rd of ["ab", "x".repeat(63), "y".repeat(64), ch.randomData, ch.randomData + "zz"]) {
+      const r = A.solveChallenge({ randomData: rd, difficulty: d });
+      const okHash = r.hash === sha(rd + r.nonce) && r.hash.startsWith("0".repeat(d));
+      let first = true;
+      for (let n = 0; n < r.nonce; n++) if (sha(rd + n).startsWith("0".repeat(d))) { first = false; break; }
+      assert(okHash && first, `решение сложности ${d} для randomData длины ${rd.length}: nonce ${r.nonce}`);
+    }
+  }
+
+  // Подбор конечен.
+  assert(throwsAnubis(() => A.solveChallenge({ randomData: "ab", difficulty: 6 }, { maxIterations: 1000 })) !== null,
+    "подбор останавливается по лимиту итераций");
+  assert(throwsAnubis(() => A.solveChallenge({ randomData: "ab", difficulty: 6 }, { timeLimitMs: 0 })) !== null,
+    "подбор останавливается по лимиту времени");
+
+  // Отказы разбора.
+  const withRules = (rules) => page.replace('{"algorithm":"fast","difficulty":5}', JSON.stringify(rules));
+  assert(withRules({ algorithm: "fast", difficulty: 5 }) === page, "САМОПРОВЕРКА: подмена rules в фикстуре ложится");
+  assert(A.parseChallenge(withRules({ algorithm: "slow", difficulty: 4 })).difficulty === 4, "algorithm slow поддержан");
+  assert(/нового типа/.test(throwsAnubis(() => A.parseChallenge(withRules({ algorithm: "preact", difficulty: 1 }))) || ""),
+    "неизвестный algorithm — понятная ошибка");
+  assert(/слишком сложную/.test(throwsAnubis(() => A.parseChallenge(withRules({ algorithm: "fast", difficulty: 7 }))) || ""),
+    "сложность выше предела — отказ");
+  assert(A.parseChallenge(withRules({ algorithm: "fast", difficulty: A.MAX_DIFFICULTY })).difficulty === A.MAX_DIFFICULTY,
+    "сложность ровно на пределе принимается");
+  assert(throwsAnubis(() => A.parseChallenge("<html></html>")) !== null, "страница без задачи — ошибка");
+  assert(throwsAnubis(() => A.parseChallenge('<script id="anubis_challenge" type="application/json">{oops</script>')) !== null,
+    "битый JSON задачи — AnubisError, а не SyntaxError");
+  assert(throwsAnubis(() => A.parseChallenge(page.replace(ch.randomData, ""))) !== null, "пустой randomData — ошибка");
+
+  // Адрес ответа: тот же хост, redir — сама лента.
+  const feed = "https://zakupki.gov.ru/epz/order/extendedsearch/rss.html?searchString=%D0%BE%D1%85%D1%80%D0%B0%D0%BD%D0%B0&fz44=on";
+  const pass = new URL(A.buildPassUrl(feed, ch, sol, 1234.6));
+  assert(pass.origin === "https://zakupki.gov.ru", `хост ответа: ${pass.origin}`);
+  assert(pass.pathname === "/.within.website/x/cmd/anubis/api/pass-challenge", `путь ответа: ${pass.pathname}`);
+  const q = pass.searchParams;
+  assert(q.get("id") === ch.id && q.get("response") === sol.hash && q.get("nonce") === "1866295", "параметры ответа");
+  assert(q.get("redir") === feed, `redir: ${q.get("redir")}`);
+  assert(q.get("elapsedTime") === "1235", `elapsedTime: ${q.get("elapsedTime")}`);
+  assert(new URL(A.buildPassUrl(feed, { ...ch, basePrefix: "/sub" }, sol, 0)).pathname.startsWith("/sub/.within.website/"),
+    "basePrefix учитывается");
+  // basePrefix приходит со страницы; адрес на чужом хосте отсекает
+  // isAllowedFeedUrl в fetchPortalText — здесь фиксируем, что это возможно.
+  const { isAllowedFeedUrl } = await import(join(here, "..", "extension", "storage.js"));
+  assert(!isAllowedFeedUrl(A.buildPassUrl(feed, { ...ch, basePrefix: "//evil.example" }, sol, 0)),
+    "basePrefix с чужим хостом не проходит фильтр адресов");
+
+  // Если страница всё-таки дошла до парсера — честное сообщение, а не «проверьте ссылку».
+  let msg = "";
+  try { parseFeed(page, feed); } catch (e) { msg = e.message; }
+  assert(/антибот-проверку/.test(msg) && !/Проверьте ссылку/.test(msg), `сообщение парсера: ${msg}`);
+}
+
 console.log(`\nPassed: ${pass}`);
 console.log(`Failed: ${fail}`);
 if (fail > 0) {
