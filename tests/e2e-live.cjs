@@ -16,6 +16,7 @@
 //     -v "$PWD":/w -v "$PWD/tests":/e2e -w /e2e \
 //     -e PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
 //     -e PROXY_SERVER=http://ПРОКСИ:ПОРТ -e PROXY_USER=... -e PROXY_PASS=... \
+//     (или socks5://127.0.0.1:ПОРТ от `ssh -D` с --network host, без USER/PASS) \
 //     mcr.microsoft.com/playwright:v1.60.0-noble \
 //     sh -c 'npm i --silent --no-save playwright-core@1.60.0 && xvfb-run -a node e2e-live.cjs'
 //
@@ -29,7 +30,10 @@ const { chromium } = require('playwright-core');
   const ext = process.env.EXT_DIR || '/w/extension';
   const ctx = await chromium.launchPersistentContext('/tmp/p-' + Date.now(), {
     headless: false,
-    proxy: { server: process.env.PROXY_SERVER, username: process.env.PROXY_USER, password: process.env.PROXY_PASS },
+    // Логин/пароль необязательны: подойдёт и SOCKS5 через ssh -D без авторизации.
+    proxy: process.env.PROXY_USER
+      ? { server: process.env.PROXY_SERVER, username: process.env.PROXY_USER, password: process.env.PROXY_PASS }
+      : { server: process.env.PROXY_SERVER },
     ignoreHTTPSErrors: true,
     args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--no-sandbox', '--ignore-certificate-errors'],
   });
@@ -57,6 +61,13 @@ const { chromium } = require('playwright-core');
   }, FEED);
   console.log('\n=== ПЕРВЫЙ ПРОГОН (боевой путь: fetch -> offscreen -> storage) ===');
   console.log(JSON.stringify(first, null, 2).slice(0, 900));
+
+  // Диагностика антибот-проверки Anubis (с 12.2026): какие её cookie осели
+  // в профиле после прохождения из service worker. Только имена и атрибуты —
+  // значения в лог не пишем.
+  const anubisCookies = (await ctx.cookies()).filter((c) => /anubis/.test(c.name))
+    .map(({ name, sameSite, secure, partitionKey }) => ({ name, sameSite, secure, partitionKey }));
+  console.log('cookie Anubis в профиле:', JSON.stringify(anubisCookies));
 
   const second = await page.evaluate(async () => {
     const res = await chrome.runtime.sendMessage({ type: 'checkNow' });

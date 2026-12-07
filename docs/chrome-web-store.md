@@ -79,7 +79,7 @@ Store запрещают вводить пользователя в заблуж
 
 ПРИВАТНОСТЬ
 
-Расширение не собирает сведений о вас и ничего не передаёт ни разработчику, ни рекламным и сторонним сервисам: запрос уходит только на сам портал закупок. Никакой аналитики, никаких сторонних серверов. Ссылки на ленты и найденные закупки хранятся локально, в chrome.storage.local, и стираются вместе с расширением. Сетевые запросы уходят только на zakupki.gov.ru и только по тем адресам, которые вы добавили сами: адрес проверяется в коде, cookie не отправляются. Полный текст — в политике конфиденциальности.
+Расширение не собирает сведений о вас и ничего не передаёт ни разработчику, ни рекламным и сторонним сервисам: запрос уходит только на сам портал закупок. Никакой аналитики, никаких сторонних серверов. Ссылки на ленты и найденные закупки хранятся локально, в chrome.storage.local, и стираются вместе с расширением. Сетевые запросы уходят только на zakupki.gov.ru и только по тем адресам, которые вы добавили сами: адрес проверяется в коде. Лента запрашивается без cookie; cookie портала уходят только самому порталу и только когда он требует пройти антибот-проверку. Полный текст — в политике конфиденциальности.
 
 Исходный код открыт: github.com/stufently/free-zakupki-gov-ru-monitor (лицензия MIT).
 
@@ -120,7 +120,7 @@ The extension monitors RSS feeds of zakupki.gov.ru, the Russian public procureme
 | `notifications justification` | A desktop notification about a new procurement notice is the extension's main output; the popup list and the badge counter show the same findings inside the browser. A notification is created only for feed entries that were not seen before, and clicking it opens that entry's link — only if the link is `http`/`https`. |
 | `storage justification` | `chrome.storage.local` holds the user's own list of feed URLs, the polling interval, the IDs of feed entries already processed (this is what prevents announcing the same procurement twice), the recent findings shown in the popup (title, link and publication date of each entry) and the last check result per feed for the diagnostics panel. Nothing from that storage is uploaded anywhere; the extension's only outbound request is fetching a feed the user added. |
 | `offscreen justification` | A downloaded feed is XML and has to be parsed with `DOMParser`, which does not exist in a Manifest V3 service worker. The extension opens an offscreen document with reason `DOM_PARSER` only to parse that XML string. The offscreen document makes no network requests and renders nothing visible. |
-| `Host permission justification` | The extension fetches RSS feeds from `zakupki.gov.ru`, the Russian public procurement portal — the only site it is meant to talk to. A URL the user adds is validated against that domain and rejected otherwise, and requests go out with `credentials: "omit"`. Redirects are followed so that the portal's own internal moves keep working, but the final URL is re-checked: if a portal response redirects outside the portal, the response is discarded without being read or parsed. No content scripts are injected — the host permission is used only for `fetch()` from the service worker. |
+| `Host permission justification` | The extension fetches RSS feeds from `zakupki.gov.ru`, the Russian public procurement portal — the only site it is meant to talk to. A URL the user adds is validated against that domain and rejected otherwise, and feed requests go out with `credentials: "omit"`. Only when the portal answers with its Anubis anti-bot proof-of-work page does the extension solve it locally (as a browser tab would) and send the follow-up requests to the portal with `credentials: "include"`, so the portal's own challenge and pass cookies work; the answer to the challenge is sent without following redirects and only to the same portal origin that issued the challenge. The extension never reads or stores cookies and has no `cookies` permission. Redirects are followed so that the portal's own internal moves keep working, but the final URL is re-checked: if a portal response redirects outside the portal, the response is discarded without being read or parsed. No content scripts are injected — the host permission is used only for `fetch()` from the service worker. |
 
 Предупреждение формы «Due to the Host Permission, your extension may require an
 in-depth review» — ожидаемое и не ошибка: любое `host_permissions` включает
@@ -155,8 +155,9 @@ resources» прямо назван пользовательскими данн�
 
 Наружу расширение действительно ничего не отправляет: единственный сетевой
 запрос — `fetch` на адрес ленты, который пользователь добавил сам, с
-`credentials: "omit"` и проверкой домена. Проверяется по исходникам в
-`extension/background.js` и `extension/storage.js`.
+`credentials: "omit"` и проверкой домена; cookie (`"include"`) — только для
+прохождения антибот-проверки портала, и только самому порталу. Проверяется по исходникам в
+`extension/background.js`, `extension/anubis-flow.js` и `extension/storage.js`.
 
 **Политика конфиденциальности.** Форма требует URL — вставлять этот:
 

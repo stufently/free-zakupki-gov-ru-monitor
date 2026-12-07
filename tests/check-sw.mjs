@@ -114,17 +114,60 @@ function check() {
   // Ищем по исходнику без комментариев, а не по `code`: stripNonCode вырезает
   // строковые литералы, а искомое значение как раз литерал. Комментарии всё
   // равно убираем — упоминание в комментарии проверкой считаться не должно.
-  if (!/credentials\s*:\s*["']omit["']/.test(stripComments(swSource))) {
-    problems.push(
-      `${swName}: в запросе ленты нет credentials: "omit" — cookie пользователя уйдут на портал. Это обещано в docs/privacy-policy.md.`
-    );
+  // С 0.2.3 порядок запросов и credentials живут в anubis-flow.js, а
+  // background.js только исполняет запрос с переданными значениями. Лента
+  // запрашивается анонимно ("omit"); "include" допустим лишь после того, как
+  // анонимный ответ оказался страницей антибот-проверки (docs/privacy-policy.md).
+  // Поведение по шагам проверяют сценарии в run.mjs; здесь — форма кода.
+  const noComments = stripComments(swSource);
+  if (/["'](?:omit|include|same-origin|manual|follow)["']/.test(noComments)) {
+    problems.push(`${swName}: значения credentials/redirect заданы прямо в service worker — их выбирает только anubis-flow.js.`);
   }
-  // Ищем именно ВЫЗОВ со скобкой: голое имя есть ещё и в списке импорта,
-  // поэтому проверка на идентификатор пропускала удаление самой проверки.
-  if (!/\bisAllowedFeedUrl\s*\(/.test(code)) {
-    problems.push(
-      `${swName}: нет проверки isAllowedFeedUrl перед запросом — адрес из настроек уйдёт на любой сайт. host_permissions это не блокирует.`
-    );
+  if (!/fetchWithAnubis\(\s*url\s*,\s*fetchPortalText\s*\)/.test(code)) {
+    problems.push(`${swName}: лента запрашивается не через fetchWithAnubis(url, fetchPortalText) — порядок omit/include не гарантирован.`);
+  }
+  // Тело fetchPortalText: проверка адреса ДО первого fetch, а в fetch —
+  // credentials и redirect ровно из параметров. Ищем именно в этой функции:
+  // второй вызов isAllowedFeedUrl (по resp.url после ответа) проверку до
+  // запроса не заменяет.
+  const portal = (/async function fetchPortalText\(\s*url\s*,\s*\{\s*credentials\s*,\s*redirect\s*\}\s*\)[\s\S]*?\n}\n/.exec(code) || [""])[0];
+  const fetchAt = portal.search(/\bfetch\s*\(/);
+  const guardAt = portal.search(/if\s*\(\s*!\s*isAllowedFeedUrl\s*\(\s*url\s*\)\s*\)\s*throw\b/);
+  if (!portal || fetchAt === -1) {
+    problems.push(`${swName}: не найдена fetchPortalText(url, { credentials, redirect }) с вызовом fetch.`);
+  } else {
+    if (guardAt === -1 || guardAt > fetchAt) {
+      problems.push(
+        `${swName}: в fetchPortalText нет проверки isAllowedFeedUrl(url) перед fetch — адрес уйдёт на любой сайт. host_permissions это не блокирует.`
+      );
+    }
+    // Ответ на антибот-проверку идёт с redirect "manual": браузер отдаёт
+    // opaqueredirect со статусом 0, и без отдельной ветки он стал бы HttpError.
+    const opaqueAt = portal.search(/if\s*\(\s*resp\.type\s*===\s*""\s*\)\s*return\b/);
+    const okAt = portal.search(/if\s*\(\s*!\s*resp\.ok\s*\)/);
+    if (opaqueAt === -1 || okAt === -1 || opaqueAt > okAt || !/resp\.type\s*===\s*["']opaqueredirect["']/.test(stripComments(swSource))) {
+      problems.push(`${swName}: fetchPortalText не обрабатывает opaqueredirect до проверки resp.ok — ответ на антибот-проверку станет ошибкой HTTP 0.`);
+    }
+    const opts = (/\bfetch\s*\(\s*url\s*,\s*\{([\s\S]*?)\}\s*\)/.exec(portal) || [, ""])[1];
+    if (!/(^|[,{\s])credentials\s*,/.test(opts) || !/(^|[,{\s])redirect\s*,/.test(opts)) {
+      problems.push(`${swName}: fetch не берёт credentials и redirect из параметров fetchPortalText.`);
+    }
+  }
+
+  const flowSource = stripComments(readFileSync(join(extDir, "anubis-flow.js"), "utf8"));
+  const count = (re) => (flowSource.match(re) || []).length;
+  const body = (/export async function fetchWithAnubis[\s\S]*?\n}\n/.exec(flowSource) || [""])[0];
+  const [beforeAnubis, afterAnubis = ""] = body.split(/if\s*\(\s*!isAnubisPage\(\s*first\.text\s*\)\s*\)\s*return first\.text;/);
+  if (count(/["']omit["']/g) !== 1 || !/const ANONYMOUS\s*=\s*\{\s*credentials:\s*["']omit["']/.test(flowSource) ||
+      !/const first\s*=\s*await fetcher\(\s*url\s*,\s*ANONYMOUS\s*\)/.test(beforeAnubis)) {
+    problems.push(`anubis-flow.js: первый запрос ленты не анонимный (ANONYMOUS с credentials "omit") — cookie пользователя уйдут на портал.`);
+  }
+  if (count(/["']include["']/g) !== 2 || !afterAnubis || /WITH_COOKIES|ANSWER/.test(beforeAnubis) ||
+      count(/\bANONYMOUS\b/g) !== 3) {
+    problems.push(`anubis-flow.js: credentials "include" допустим только после страницы антибот-проверки.`);
+  }
+  if (count(/["']manual["']/g) !== 1 || !/const ANSWER\s*=\s*\{\s*credentials:\s*["']include["']\s*,\s*redirect:\s*["']manual["']\s*\}/.test(flowSource)) {
+    problems.push(`anubis-flow.js: ответ на антибот-проверку должен идти с redirect "manual" — иначе cookie уйдут по чужому редиректу.`);
   }
 
   // Проверка совместимости с minimum_chrome_version. chrome.offscreen.hasDocument()
