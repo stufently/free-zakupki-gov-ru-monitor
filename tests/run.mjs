@@ -314,7 +314,7 @@ function fixture(name) {
   assert(bigFeed.indexOf("anubis_challenge") > 16384 && !A.isAnubisPage(bigFeed),
     "страница Anubis глубоко внутри ленты не делает ленту страницей проверки");
   // Та же цитата в ПЕРВОЙ записи — признак в первых 16 КБ, но это XML-лента.
-  for (const start of ['<?xml version="1.0"?><rss>', "\uFEFF  <rss version=\"2.0\">", "<feed xmlns=\"x\">", "<rdf:RDF>"]) {
+  for (const start of ['<?xml version="1.0"?><rss>', "\uFEFF  <rss version=\"2.0\">", "<feed xmlns=\"x\">", "<rdf:RDF>", "<!-- лента ЕИС -->\n<!--2--><rss>"]) {
     const quoted = start + "<channel><item><description><![CDATA[" + page + "]]></description></item></channel></rss>";
     assert(quoted.indexOf("anubis_challenge") < 16384 && !A.isAnubisPage(quoted),
       `цитата разметки Anubis в первой записи ленты (${JSON.stringify(start.slice(0, 12))}) — не страница проверки`);
@@ -407,7 +407,7 @@ function fixture(name) {
   const other = "https://www.zakupki.gov.ru/epz/rss.html";
   assert(new URL(safe(() => A.buildPassUrl(other, ch, sol, 0)) || "about:blank").origin === "https://www.zakupki.gov.ru",
     "ответ — на хост страницы проверки");
-  for (const bp of ["//evil.example", "https://evil.example", "https://www.zakupki.gov.ru", "\\\\evil.example"]) {
+  for (const bp of ["//evil.example", "https://evil.example", "https://www.zakupki.gov.ru", "\\\\evil.example", "/x?", "/x#"]) {
     assert(/другой адрес/.test(throwsAnubis(() => A.buildPassUrl(feed, { ...ch, basePrefix: bp }, sol, 0)) || ""),
       `basePrefix ${JSON.stringify(bp)}, уводящий с хоста страницы, — отказ`);
   }

@@ -43,10 +43,11 @@ function scriptJson(html, id) {
 // записи процитирована разметка проверки (CDATA в описании закупки), начинается
 // с пролога или корневого элемента ленты, а страница Anubis — с HTML.
 // \s в JS включает и BOM (U+FEFF), отдельно его учитывать не нужно.
-const XML_START = /^\s*<(?:\?xml|rss[\s>]|feed[\s>]|rdf:RDF[\s>])/i;
+// Комментарии перед корнем ленты допустимы и тоже пропускаются.
+const XML_START = /^\s*(?:<!--[\s\S]*?-->\s*)*<(?:\?xml|rss[\s>]|feed[\s>]|rdf:RDF[\s>])/i;
 
 export function isAnubisPage(text) {
-  if (!text || XML_START.test(text.slice(0, 256))) return false;
+  if (!text || XML_START.test(text.slice(0, 4096))) return false;
   const head = text.slice(0, 16384);
   return /<script\b[^>]*\bid=["']anubis_challenge["']/i.test(head);
 }
@@ -109,7 +110,7 @@ export function solveChallenge(
   const restBits = (difficulty & 7) * 4;
 
   for (let nonce = 0; nonce < maxIterations; nonce++) {
-    if ((nonce & 0xffff) === 0xffff && Date.now() > until) break;
+    if ((nonce & 0xfff) === 0xfff && Date.now() > until) break;
     const msg = tail + nonce;
     const len = msg.length;
     const blocks = ((len + 8) >> 6) + 1;
@@ -139,7 +140,8 @@ export function solveChallenge(
 export function buildPassUrl(pageUrl, challenge, solution, elapsedMs) {
   const page = new URL(pageUrl);
   const u = new URL(challenge.basePrefix + PASS_PATH, page);
-  if (u.origin !== page.origin) {
+  // Ещё и путь: префикс с «?» или «#» увёл бы pass-challenge в query/фрагмент.
+  if (u.origin !== page.origin || !u.pathname.endsWith(PASS_PATH) || u.search || u.hash) {
     throw new AnubisError("Антибот-проверка портала ведёт на другой адрес — расширение не будет отвечать");
   }
   u.searchParams.set("id", challenge.id);
