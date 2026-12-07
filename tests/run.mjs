@@ -284,10 +284,15 @@ function fixture(name) {
   const sha = (s) => createHash("sha256").update(s).digest("hex");
   const A = await import(join(here, "..", "extension", "anubis.js"));
   const page = fixture("anubis-challenge.html");
+  // Сообщение AnubisError; null — если исключения не было ИЛИ оно другого
+  // класса (SyntaxError, TypeError): проверка «!== null» тогда честно падает.
   const throwsAnubis = (fn) => {
-    try { fn(); } catch (e) { return e instanceof A.AnubisError ? e.message : "другая ошибка: " + e; }
+    try { fn(); } catch (e) { return e instanceof A.AnubisError ? e.message : null; }
     return null;
   };
+  // Вызов, чьё исключение роняет одну проверку, а не весь прогон.
+  const safe = (fn) => { try { return fn(); } catch { return undefined; } };
+  assert(throwsAnubis(() => { throw new SyntaxError("x"); }) === null, "САМОПРОВЕРКА: чужое исключение не засчитывается");
 
   // SHA-256 на чистом JS — на всех длинах вокруг границ блока (55/56/64).
   let shaOk = true;
@@ -308,23 +313,33 @@ function fixture(name) {
     "<item><description><![CDATA[" + page + "]]></description></item></channel></rss>";
   assert(bigFeed.indexOf("anubis_challenge") > 16384 && !A.isAnubisPage(bigFeed),
     "страница Anubis глубоко внутри ленты не делает ленту страницей проверки");
+  // Та же цитата в ПЕРВОЙ записи — признак в первых 16 КБ, но это XML-лента.
+  for (const start of ['<?xml version="1.0"?><rss>', "\uFEFF  <rss version=\"2.0\">", "<feed xmlns=\"x\">", "<rdf:RDF>"]) {
+    const quoted = start + "<channel><item><description><![CDATA[" + page + "]]></description></item></channel></rss>";
+    assert(quoted.indexOf("anubis_challenge") < 16384 && !A.isAnubisPage(quoted),
+      `цитата разметки Anubis в первой записи ленты (${JSON.stringify(start.slice(0, 12))}) — не страница проверки`);
+  }
+  // Признак дальше 2 КБ, но в пределах 16 КБ — распознаётся.
+  assert(A.isAnubisPage(" ".repeat(10000) + page), "признак на 10-м КБ распознаётся");
 
-  const ch = A.parseChallenge(page);
+  const ch = safe(() => A.parseChallenge(page)) || {};
   assert(ch.id === "01a24f63-31be-77ff-9d5b-27e03f26f5e6", `id задачи: ${ch.id}`);
   assert(ch.difficulty === 5, `сложность: ${ch.difficulty}`);
   assert(/^[0-9a-f]{128}$/.test(ch.randomData), "randomData извлечён целиком");
   assert(ch.basePrefix === "", `basePrefix: ${JSON.stringify(ch.basePrefix)}`);
 
   // Реальная задача: ответ сверен с эталонным хешированием (python hashlib).
-  const sol = A.solveChallenge(ch);
+  const sol = safe(() => A.solveChallenge(ch)) || {};
   assert(sol.nonce === 1866295, `nonce реальной задачи: ${sol.nonce}`);
   assert(sol.hash === sha(ch.randomData + sol.nonce) && sol.hash.startsWith("00000"), "хеш реальной задачи верен");
 
   // Каждая сложность, включая нечётные (полубайт в середине байта), и
   // найденный nonce — первый подходящий, как у браузерного решателя.
+  // 54 и 64+54: с однозначным nonce хвост сообщения ровно 55 байт — последняя
+  // длина, при которой padding умещается в один блок.
   for (const d of [0, 1, 2, 3, 4]) {
-    for (const rd of ["ab", "x".repeat(63), "y".repeat(64), ch.randomData, ch.randomData + "zz"]) {
-      const r = A.solveChallenge({ randomData: rd, difficulty: d });
+    for (const rd of ["ab", "q".repeat(54), "x".repeat(63), "y".repeat(64), "w".repeat(118), ch.randomData, ch.randomData + "zz"]) {
+      const r = safe(() => A.solveChallenge({ randomData: rd, difficulty: d })) || {};
       const okHash = r.hash === sha(rd + r.nonce) && r.hash.startsWith("0".repeat(d));
       let first = true;
       for (let n = 0; n < r.nonce; n++) if (sha(rd + n).startsWith("0".repeat(d))) { first = false; break; }
@@ -337,43 +352,189 @@ function fixture(name) {
     "подбор останавливается по лимиту итераций");
   assert(throwsAnubis(() => A.solveChallenge({ randomData: "ab", difficulty: 6 }, { timeLimitMs: 0 })) !== null,
     "подбор останавливается по лимиту времени");
+  assert(throwsAnubis(() => A.solveChallenge({ randomData: "ab", difficulty: 0 }, { deadline: Date.now() - 1 })) !== null,
+    "истёкший общий срок — отказ сразу, даже для лёгкой задачи");
+  const big = Date.now() + 60000;
+  assert(safe(() => A.solveChallenge({ randomData: "ab", difficulty: 1 }, { timeLimitMs: 0, deadline: big }))?.hash?.startsWith("0"),
+    "общий срок важнее лимита на одну попытку");
+  // Только ASCII: байт = код символа, иначе хеш не совпал бы с браузерным.
+  assert(throwsAnubis(() => A.solveChallenge({ randomData: "абв", difficulty: 0 })) !== null, "кириллица в randomData — отказ");
+  assert(throwsAnubis(() => A.solveChallenge({ randomData: "ab\u00e9", difficulty: 0 })) !== null, "символ \\u00e9 в randomData — отказ");
+  assert(throwsAnubis(() => A.solveChallenge({ randomData: "ab\u007f", difficulty: 0 })) === null, "символ 0x7f допустим");
 
   // Отказы разбора.
   const withRules = (rules) => page.replace('{"algorithm":"fast","difficulty":5}', JSON.stringify(rules));
   assert(withRules({ algorithm: "fast", difficulty: 5 }) === page, "САМОПРОВЕРКА: подмена rules в фикстуре ложится");
-  assert(A.parseChallenge(withRules({ algorithm: "slow", difficulty: 4 })).difficulty === 4, "algorithm slow поддержан");
+  assert(safe(() => A.parseChallenge(withRules({ algorithm: "slow", difficulty: 4 })))?.difficulty === 4, "algorithm slow поддержан");
   assert(/нового типа/.test(throwsAnubis(() => A.parseChallenge(withRules({ algorithm: "preact", difficulty: 1 }))) || ""),
     "неизвестный algorithm — понятная ошибка");
   assert(/слишком сложную/.test(throwsAnubis(() => A.parseChallenge(withRules({ algorithm: "fast", difficulty: 7 }))) || ""),
     "сложность выше предела — отказ");
-  assert(A.parseChallenge(withRules({ algorithm: "fast", difficulty: A.MAX_DIFFICULTY })).difficulty === A.MAX_DIFFICULTY,
+  assert(safe(() => A.parseChallenge(withRules({ algorithm: "fast", difficulty: A.MAX_DIFFICULTY })))?.difficulty === A.MAX_DIFFICULTY,
     "сложность ровно на пределе принимается");
+  assert(safe(() => A.parseChallenge(withRules({ algorithm: "fast", difficulty: 0 })))?.difficulty === 0, "сложность 0 принимается");
+  for (const bad of [-1, 2.5, "abc", null]) {
+    assert(throwsAnubis(() => A.parseChallenge(withRules({ algorithm: "fast", difficulty: bad }))) !== null,
+      `сложность ${JSON.stringify(bad)} — отказ`);
+  }
   assert(throwsAnubis(() => A.parseChallenge("<html></html>")) !== null, "страница без задачи — ошибка");
   assert(throwsAnubis(() => A.parseChallenge('<script id="anubis_challenge" type="application/json">{oops</script>')) !== null,
     "битый JSON задачи — AnubisError, а не SyntaxError");
   assert(throwsAnubis(() => A.parseChallenge(page.replace(ch.randomData, ""))) !== null, "пустой randomData — ошибка");
+  assert(page.includes(`"id":"${ch.id}"`), "САМОПРОВЕРКА: id задачи в фикстуре находится");
+  assert(throwsAnubis(() => A.parseChallenge(page.replace(`"id":"${ch.id}"`, '"id":""'))) !== null, "пустой id задачи — ошибка");
+  assert(throwsAnubis(() => A.parseChallenge(page.replace(`"id":"${ch.id}",`, ""))) !== null, "нет id задачи — ошибка");
+  const noPrefix = page.replace(/<script id="anubis_base_prefix"[^<]*<\/script>/, "");
+  assert(noPrefix !== page, "САМОПРОВЕРКА: anubis_base_prefix из фикстуры вырезается");
+  assert(safe(() => A.parseChallenge(noPrefix))?.basePrefix === "", "нет anubis_base_prefix — пустой префикс, не undefined");
+  const numPrefix = page.replace(/(<script id="anubis_base_prefix"[^>]*>)[^<]*/, "$142");
+  assert(safe(() => A.parseChallenge(numPrefix))?.basePrefix === "", "anubis_base_prefix не строкой — пустой префикс");
 
-  // Адрес ответа: тот же хост, redir — сама лента.
+  // Адрес ответа: хост и redir — адрес страницы проверки.
   const feed = "https://zakupki.gov.ru/epz/order/extendedsearch/rss.html?searchString=%D0%BE%D1%85%D1%80%D0%B0%D0%BD%D0%B0&fz44=on";
-  const pass = new URL(A.buildPassUrl(feed, ch, sol, 1234.6));
+  const pass = new URL(safe(() => A.buildPassUrl(feed, ch, sol, 1234.6)) || "about:blank");
   assert(pass.origin === "https://zakupki.gov.ru", `хост ответа: ${pass.origin}`);
   assert(pass.pathname === "/.within.website/x/cmd/anubis/api/pass-challenge", `путь ответа: ${pass.pathname}`);
   const q = pass.searchParams;
   assert(q.get("id") === ch.id && q.get("response") === sol.hash && q.get("nonce") === "1866295", "параметры ответа");
   assert(q.get("redir") === feed, `redir: ${q.get("redir")}`);
   assert(q.get("elapsedTime") === "1235", `elapsedTime: ${q.get("elapsedTime")}`);
-  assert(new URL(A.buildPassUrl(feed, { ...ch, basePrefix: "/sub" }, sol, 0)).pathname.startsWith("/sub/.within.website/"),
+  assert(new URL(safe(() => A.buildPassUrl(feed, ch, sol, -5)) || "about:blank").searchParams.get("elapsedTime") === "0",
+    "отрицательное время (часы сдвинулись) — 0");
+  assert((safe(() => A.buildPassUrl(feed, { ...ch, basePrefix: "/sub" }, sol, 0)) || "").includes("/sub/.within.website/"),
     "basePrefix учитывается");
-  // basePrefix приходит со страницы; адрес на чужом хосте отсекает
-  // isAllowedFeedUrl в fetchPortalText — здесь фиксируем, что это возможно.
-  const { isAllowedFeedUrl } = await import(join(here, "..", "extension", "storage.js"));
-  assert(!isAllowedFeedUrl(A.buildPassUrl(feed, { ...ch, basePrefix: "//evil.example" }, sol, 0)),
-    "basePrefix с чужим хостом не проходит фильтр адресов");
+  // Ответ уходит туда, откуда пришла задача, а не на хост из настроек.
+  const other = "https://www.zakupki.gov.ru/epz/rss.html";
+  assert(new URL(safe(() => A.buildPassUrl(other, ch, sol, 0)) || "about:blank").origin === "https://www.zakupki.gov.ru",
+    "ответ — на хост страницы проверки");
+  for (const bp of ["//evil.example", "https://evil.example", "https://www.zakupki.gov.ru", "\\\\evil.example"]) {
+    assert(/другой адрес/.test(throwsAnubis(() => A.buildPassUrl(feed, { ...ch, basePrefix: bp }, sol, 0)) || ""),
+      `basePrefix ${JSON.stringify(bp)}, уводящий с хоста страницы, — отказ`);
+  }
 
   // Если страница всё-таки дошла до парсера — честное сообщение, а не «проверьте ссылку».
   let msg = "";
   try { parseFeed(page, feed); } catch (e) { msg = e.message; }
   assert(/антибот-проверку/.test(msg) && !/Проверьте ссылку/.test(msg), `сообщение парсера: ${msg}`);
+}
+
+// ---- 19. Порядок запросов при антибот-проверке (anubis-flow.js) ---------
+// fetcher подменён: каждый вызов записывает адрес и credentials/redirect.
+{
+  const F = await import(join(here, "..", "extension", "anubis-flow.js"));
+  const A = await import(join(here, "..", "extension", "anubis.js"));
+  const page = fixture("anubis-challenge.html");
+  const rss = fixture("real-eis-rss.xml");
+  const feed = "https://zakupki.gov.ru/epz/order/extendedsearch/rss.html?searchString=x&fz44=on";
+  const httpErr = (status) => Object.assign(new Error(`HTTP ${status}`), { status });
+
+  // Сценарий — список ответов по порядку: строка (тело), null (переход при
+  // redirect "manual") или ошибка (бросается). Лишний вызов — ошибка теста.
+  async function run(script, opts = {}) {
+    const calls = [];
+    const solves = [];
+    const fetcher = async (url, o) => {
+      calls.push({ url, credentials: o.credentials, redirect: o.redirect });
+      if (!script.length) throw new Error("лишний запрос");
+      const r = script.shift();
+      if (r instanceof Error) throw r;
+      return { text: r, url };
+    };
+    const solve = (ch, o) => { solves.push(o); return { nonce: 7, hash: "00ff" }; };
+    let result, error;
+    try { result = await F.fetchWithAnubis(feed, fetcher, { solve, ...opts }); } catch (e) { error = e; }
+    return { result, error, calls, solves, left: script.length };
+  }
+  const creds = (calls) => calls.map((c) => c.credentials + "/" + c.redirect).join(" ");
+  const isPass = (c) => c.url.includes("/api/pass-challenge");
+
+  {
+    const r = await run([rss]);
+    assert(r.result === rss && r.calls.length === 1 && creds(r.calls) === "omit/follow",
+      `лента без проверки — один анонимный запрос: ${creds(r.calls)}`);
+  }
+  {
+    const r = await run([page, rss]);
+    assert(r.result === rss && creds(r.calls) === "omit/follow include/follow" && r.solves.length === 0,
+      `допуск ещё действует — лента со второго запроса, без подбора: ${creds(r.calls)}`);
+  }
+  {
+    const r = await run([page, page, null, rss]);
+    assert(r.result === rss, `проверка пройдена — лента получена (${r.error && r.error.message})`);
+    assert(creds(r.calls) === "omit/follow include/follow include/manual include/follow",
+      `порядок и credentials при проверке: ${creds(r.calls)}`);
+    assert(isPass(r.calls[2]) && !isPass(r.calls[3]) && r.calls[3].url === feed, "ответ на задачу, затем снова лента");
+    assert(r.calls[0].credentials === "omit", "первый запрос всегда анонимный");
+  }
+  {
+    // Ответ принят, а портал снова показывает проверку — повтор бесполезен.
+    const r = await run([page, page, null, page]);
+    assert(r.error instanceof A.AnubisError && /не принял/.test(r.error.message) && r.left === 0 && r.calls.length === 4,
+      `после ответа снова проверка — «не принял», без повтора: ${r.error && r.error.message}, запросов ${r.calls.length}`);
+  }
+  {
+    // Ответ вернул страницу проверки (без перехода) — тоже «не принял».
+    const r = await run([page, page, page]);
+    assert(r.error instanceof A.AnubisError && /не принял/.test(r.error.message) && r.calls.length === 3,
+      `ответ отвергнут страницей проверки — «не принял»: ${r.error && r.error.message}`);
+  }
+  {
+    // 500 на ответ каждый раз — ровно ANUBIS_ATTEMPTS кругов, потом «сбой».
+    const script = [page];
+    for (let i = 0; i < F.ANUBIS_ATTEMPTS; i++) script.push(page, httpErr(500));
+    script.push(rss); // не должен понадобиться
+    const r = await run(script);
+    const passes = r.calls.filter(isPass).length;
+    assert(r.error instanceof A.AnubisError && /дала сбой/.test(r.error.message),
+      `500 на ответ ${F.ANUBIS_ATTEMPTS} раза — «дала сбой»: ${r.error && r.error.message}`);
+    assert(passes === F.ANUBIS_ATTEMPTS && r.left === 1, `кругов: ${passes}, ожидалось ${F.ANUBIS_ATTEMPTS}`);
+    assert(F.ANUBIS_ATTEMPTS === 4, "число попыток — 4");
+    assert(r.solves.length === F.ANUBIS_ATTEMPTS && r.solves.every((o) => o.deadline === r.solves[0].deadline),
+      "срок подбора общий на все попытки");
+  }
+  {
+    // 500 один раз — новый круг с новой задачей, затем успех.
+    const r = await run([page, page, httpErr(502), page, null, rss]);
+    assert(r.result === rss && r.calls.filter(isPass).length === 2, `после 502 — новый круг и успех: ${creds(r.calls)}`);
+  }
+  {
+    // 4xx на ответ — не повторяем, пробрасываем как есть.
+    const e403 = httpErr(403);
+    const r = await run([page, page, e403, rss]);
+    assert(r.error === e403 && r.calls.filter(isPass).length === 1, `403 на ответ — без повтора: ${r.error && r.error.message}`);
+    const e499 = httpErr(499);
+    const r2 = await run([page, page, e499, rss]);
+    assert(r2.error === e499, "499 — не серверная ошибка, без повтора");
+  }
+  {
+    // Срок общий: отсчитывается от момента, когда пришла проверка.
+    let t = 1000;
+    const r = await run([page, page, null, rss], { now: () => t, timeBudgetMs: 5000 });
+    assert(r.solves[0] && r.solves[0].deadline === 6000, `срок подбора: ${r.solves[0] && r.solves[0].deadline}`);
+  }
+  {
+    // Задача пришла с другого хоста портала — ответ туда же.
+    const calls = [];
+    const fetcher = async (url, o) => {
+      calls.push(url);
+      if (calls.length <= 2) return { text: page, url: "https://www.zakupki.gov.ru/epz/rss.html" };
+      if (calls.length === 3) return { text: null, url };
+      return { text: rss, url };
+    };
+    const res = await F.fetchWithAnubis(feed, fetcher, { solve: () => ({ nonce: 1, hash: "0" }) });
+    assert(res === rss && calls[2].startsWith("https://www.zakupki.gov.ru/.within.website/"),
+      `ответ — на хост страницы проверки: ${calls[2]}`);
+  }
+}
+
+// ---- 20. Раскладка ошибок -------------------------------------------------
+{
+  const E = await import(join(here, "..", "extension", "errors.js"));
+  const A = await import(join(here, "..", "extension", "anubis.js"));
+  assert(E.describeError(new A.AnubisError("x")).kind === "antibot", "AnubisError — kind antibot");
+  assert(E.describeError(new E.HttpError(500, "")).kind === "http", "HttpError — kind http");
+  assert(E.describeError(new E.NetworkError("x")).kind === "network", "NetworkError — kind network");
+  assert(E.describeError(new E.ForbiddenUrlError("https://x")).kind === "url", "ForbiddenUrlError — kind url");
 }
 
 console.log(`\nPassed: ${pass}`);

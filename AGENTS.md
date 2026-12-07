@@ -6,16 +6,20 @@ Chrome-расширение (MV3): следит за RSS-лентами поис
 ## Структура
 
 - `extension/background.js` — service worker: расписание (`chrome.alarms`),
-  загрузка лент (`fetchFeedText` → `fetchPortalText`), уведомления, badge.
+  загрузка лент (`fetchFeedText` → `fetchWithAnubis` → `fetchPortalText`), уведомления, badge.
   **DOM API в SW нет**: разбор XML — в offscreen-документе.
 - `extension/offscreen.{html,js}` + `extension/rss.js` — парсер RSS/Atom/RDF на `DOMParser`.
 - `extension/anubis.js` — прохождение антибот-проверки Anubis портала
   (с 12.2026): распознать страницу, решить proof-of-work (SHA-256 на чистом JS),
-  построить адрес `pass-challenge`. Без DOM и chrome.* — тестируется в Node.
+  построить адрес `pass-challenge` (только на хост страницы проверки).
+  SHA-256 — в `extension/sha256.js`. Без DOM и chrome.* — тестируется в Node.
+- `extension/anubis-flow.js` — порядок запросов и выбор credentials/redirect
+  (сеть передаётся параметром, сценарии — в `run.mjs`).
+- `extension/errors.js` — классы ошибок загрузки и `describeError`.
 - `extension/storage.js` — `chrome.storage.local`, `isAllowedFeedUrl` (только https://zakupki.gov.ru и поддомены).
 - `extension/{popup,options}.*` — интерфейс; `_locales/` — строки манифеста.
 - `tests/` — `run.mjs` (парсер, Anubis, допуск адресов), `check-sw.mjs`
-  (гард: нет DOM в SW, credentials, isAllowedFeedUrl), `cws-deploy.test.mjs`
+  (гард: нет DOM в SW, credentials/redirect, isAllowedFeedUrl до fetch), `cws-deploy.test.mjs`
   (скрипт выкладки против мока Store), `*-live.cjs` (живой портал, нужен доступ из РФ).
 - `scripts/` — сборка иконок/промо/скриншотов, `cws-deploy.sh` (выкладка в Store).
 - `docs/` — политика конфиденциальности, материалы Chrome Web Store.
@@ -23,7 +27,8 @@ Chrome-расширение (MV3): следит за RSS-лентами поис
 ## Инварианты
 
 - Лента запрашивается с `credentials: "omit"`. `"include"` — только после того,
-  как портал ответил страницей Anubis (повтор за лентой и ответ на задачу).
+  как портал ответил страницей Anubis (повтор за лентой и ответ на задачу;
+  ответ — с `redirect: "manual"`). Значения задаёт только `anubis-flow.js`.
   Держит `check-sw.mjs`; обещано в `docs/privacy-policy.md` — меняешь поведение,
   меняй и политику.
 - Адрес проверяется `isAllowedFeedUrl` до запроса и по `resp.url` после редиректов.

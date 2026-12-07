@@ -9,6 +9,10 @@
 //
 // Модуль без DOM и без chrome.* — работает и в service worker, и в Node-тестах.
 
+import { H0, compress, toHex } from "./sha256.js";
+
+export { sha256Hex } from "./sha256.js";
+
 export class AnubisError extends Error {}
 
 // Выше 6 браузер пользователя считал бы задачу минутами; такую сложность
@@ -35,11 +39,14 @@ function scriptJson(html, id) {
 }
 
 // Только начало ответа: настоящая лента бывает в сотни КБ, а признак
-// страницы Anubis стоит в <head>. Ленту, где строка встретится в описании
-// закупки, так не спутать — там она будет далеко за первыми килобайтами,
-// и к тому же внутри XML, а не в теге <script id=…>.
+// страницы Anubis стоит в <head>. И только не XML: лента, у которой в первой
+// записи процитирована разметка проверки (CDATA в описании закупки), начинается
+// с пролога или корневого элемента ленты, а страница Anubis — с HTML.
+// \s в JS включает и BOM (U+FEFF), отдельно его учитывать не нужно.
+const XML_START = /^\s*<(?:\?xml|rss[\s>]|feed[\s>]|rdf:RDF[\s>])/i;
+
 export function isAnubisPage(text) {
-  if (!text) return false;
+  if (!text || XML_START.test(text.slice(0, 256))) return false;
   const head = text.slice(0, 16384);
   return /<script\b[^>]*\bid=["']anubis_challenge["']/i.test(head);
 }
@@ -56,7 +63,7 @@ export function parseChallenge(html) {
       `Портал включил антибот-проверку нового типа («${algorithm}»), расширение пока её не умеет`
     );
   }
-  const difficulty = Number(rules.difficulty);
+  const difficulty = rules.difficulty;
   if (!Number.isInteger(difficulty) || difficulty < 0) {
     throw new AnubisError("Не удалось прочитать антибот-проверку портала (сложность)");
   }
@@ -74,74 +81,17 @@ export function parseChallenge(html) {
   return { id: challenge.id, randomData: challenge.randomData, difficulty, basePrefix };
 }
 
-// ---- SHA-256 на чистом JS ------------------------------------------------
-// crypto.subtle асинхронен и на миллион коротких хешей в разы медленнее.
-// Вход — только ASCII (hex + цифры), поэтому байт = код символа.
-
-const K = new Uint32Array([
-  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-]);
-const H0 = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
-const W = new Uint32Array(64);
-
-const rotr = (x, n) => (x >>> n) | (x << (32 - n));
-
-// Сжимает 64-байтовый блок bytes[off..off+63] в state (на месте).
-function compress(state, bytes, off) {
-  for (let i = 0; i < 16; i++) {
-    const j = off + i * 4;
-    W[i] = (bytes[j] << 24) | (bytes[j + 1] << 16) | (bytes[j + 2] << 8) | bytes[j + 3];
-  }
-  for (let i = 16; i < 64; i++) {
-    const a = W[i - 15], b = W[i - 2];
-    const s0 = rotr(a, 7) ^ rotr(a, 18) ^ (a >>> 3);
-    const s1 = rotr(b, 17) ^ rotr(b, 19) ^ (b >>> 10);
-    W[i] = (W[i - 16] + s0 + W[i - 7] + s1) | 0;
-  }
-  let [a, b, c, d, e, f, g, h] = state;
-  for (let i = 0; i < 64; i++) {
-    const t1 = (h + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + W[i]) | 0;
-    const t2 = ((rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
-    h = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
-  }
-  state[0] = (state[0] + a) | 0; state[1] = (state[1] + b) | 0;
-  state[2] = (state[2] + c) | 0; state[3] = (state[3] + d) | 0;
-  state[4] = (state[4] + e) | 0; state[5] = (state[5] + f) | 0;
-  state[6] = (state[6] + g) | 0; state[7] = (state[7] + h) | 0;
-}
-
-const toHex = (state) => Array.from(state, (w) => (w >>> 0).toString(16).padStart(8, "0")).join("");
-
-// Полный SHA-256 ASCII-строки, hex. Экспортирован для тестов.
-export function sha256Hex(str) {
-  const state = new Int32Array(H0);
-  const total = str.length;
-  const padded = new Uint8Array((((total + 8) >> 6) + 1) * 64);
-  for (let i = 0; i < total; i++) padded[i] = str.charCodeAt(i);
-  padded[total] = 0x80;
-  const bits = total * 8;
-  const end = padded.length;
-  padded[end - 4] = (bits >>> 24) & 0xff; padded[end - 3] = (bits >>> 16) & 0xff;
-  padded[end - 2] = (bits >>> 8) & 0xff; padded[end - 1] = bits & 0xff;
-  padded[end - 5] = Math.floor(bits / 2 ** 32) & 0xff;
-  for (let off = 0; off < end; off += 64) compress(state, padded, off);
-  return toHex(state);
-}
-
 // Ищет nonce. Полные 64-байтовые блоки randomData сжимаются один раз
 // (midstate), на каждый nonce досчитывается только хвост — это в 2–3 раза
 // быстрее наивного хеширования строки целиком.
 export function solveChallenge(
   { randomData, difficulty },
-  { timeLimitMs = SOLVE_TIME_LIMIT_MS, maxIterations = Infinity } = {}
+  { timeLimitMs = SOLVE_TIME_LIMIT_MS, deadline, maxIterations = Infinity } = {}
 ) {
+  // deadline — общий срок на все попытки одной ленты (см. anubis-flow.js);
+  // без него лимит считается от начала этого подбора.
+  const until = deadline === undefined ? Date.now() + timeLimitMs : deadline;
+  if (Date.now() >= until) throw new AnubisError("Не удалось решить антибот-проверку портала за разумное время");
   for (let i = 0; i < randomData.length; i++) {
     if (randomData.charCodeAt(i) > 0x7f) throw new AnubisError("Антибот-проверка портала: неожиданные данные");
   }
@@ -158,9 +108,8 @@ export function solveChallenge(
   const fullWords = difficulty >> 3;
   const restBits = (difficulty & 7) * 4;
 
-  const deadline = Date.now() + timeLimitMs;
   for (let nonce = 0; nonce < maxIterations; nonce++) {
-    if ((nonce & 0xffff) === 0xffff && Date.now() > deadline) break;
+    if ((nonce & 0xffff) === 0xffff && Date.now() > until) break;
     const msg = tail + nonce;
     const len = msg.length;
     const blocks = ((len + 8) >> 6) + 1;
@@ -182,14 +131,21 @@ export function solveChallenge(
   throw new AnubisError("Не удалось решить антибот-проверку портала за разумное время");
 }
 
-// URL ответа на задачу. Строится от адреса ленты: тот же хост, а redir —
-// сама лента, поэтому сервер после проверки перенаправит прямо на неё.
-export function buildPassUrl(feedUrl, challenge, solution, elapsedMs) {
-  const u = new URL(challenge.basePrefix + PASS_PATH, feedUrl);
+// URL ответа на задачу. Строится от адреса, с которого пришла страница
+// проверки (после всех переходов), а не от ссылки из настроек: задачу выдал
+// именно этот хост, ему и отвечаем. basePrefix приходит со страницы; адрес,
+// который он уводит на другой хост (абсолютный или «//host»), отвергается.
+// redir — тот же адрес: туда сервер перенаправит после проверки.
+export function buildPassUrl(pageUrl, challenge, solution, elapsedMs) {
+  const page = new URL(pageUrl);
+  const u = new URL(challenge.basePrefix + PASS_PATH, page);
+  if (u.origin !== page.origin) {
+    throw new AnubisError("Антибот-проверка портала ведёт на другой адрес — расширение не будет отвечать");
+  }
   u.searchParams.set("id", challenge.id);
   u.searchParams.set("response", solution.hash);
   u.searchParams.set("nonce", String(solution.nonce));
-  u.searchParams.set("redir", feedUrl);
+  u.searchParams.set("redir", page.href);
   u.searchParams.set("elapsedTime", String(Math.max(0, Math.round(elapsedMs))));
   return u.toString();
 }

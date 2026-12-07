@@ -16,26 +16,22 @@ import {
   clearRecent,
   feedKey,
   isAllowedFeedUrl,
-  FEED_HOST,
 } from "./storage.js";
+import { fetchWithAnubis } from "./anubis-flow.js";
 import {
-  isAnubisPage,
-  parseChallenge,
-  solveChallenge,
-  buildPassUrl,
-  AnubisError,
-} from "./anubis.js";
+  FETCH_TIMEOUT_MS,
+  HttpError,
+  NetworkError,
+  ForbiddenUrlError,
+  describeError,
+} from "./errors.js";
 
 const ALARM_NAME = "zakupki-monitor-poll";
 const OFFSCREEN_PATH = "offscreen.html";
 
-// Один зависший fetch не должен блокировать очередь остальных лент.
-const FETCH_TIMEOUT_MS = 30000;
 // RSS-фиды весят десятки килобайт. 5 МБ — заведомо аномалия (HTML-заглушка,
 // подменённый ответ), парсить такое смысла нет.
 const MAX_FEED_BYTES = 5 * 1024 * 1024;
-// Сколько раз проходить антибот-проверку за одну проверку ленты (см. fetchFeedText).
-const ANUBIS_ATTEMPTS = 4;
 
 // Первый запуск ленты: уведомления не показываем, но наполняем «Недавние» —
 // иначе popup до первой настоящей новой записи выглядит пустым. Полный фид —
@@ -371,61 +367,14 @@ async function checkFeed(feed, state, key) {
   return enriched;
 }
 
-async function fetchFeedText(url) {
-  // Обычный путь — анонимный запрос без cookie.
-  const text = await fetchPortalText(url, "omit");
-  if (!isAnubisPage(text)) return text;
-
-  // С декабря 2026 портал закрыл весь сайт, включая RSS, антибот-проверкой
-  // Anubis: вместо ленты приходит страница с задачей proof-of-work. Решаем её
-  // так же, как это сделал бы браузер во вкладке, и отправляем ответ.
-  //
-  // Дальше запросы идут с credentials: "include", иначе проверка невозможна:
-  // задача привязана к cookie, которую сервер ставит вместе со страницей
-  // проверки (при "omit" браузер её не сохраняет, и ответ отвергается с 500),
-  // а после ответа сервер ставит cookie допуска (живёт ~5 минут) и
-  // перенаправляет на ленту. Побочный эффект — с этими запросами уходят и
-  // прочие cookie zakupki.gov.ru из браузера (сессия, если вы залогинены).
-  // Сами cookie расширение не читает и не хранит.
-  //
-  // Первый запрос с cookie — снова за лентой: если допуск, полученный на
-  // прошлой проверке, ещё действует, портал сразу отдаст ленту и решать
-  // ничего не придётся. Иначе он выдаст свежую задачу уже с cookie.
-  //
-  // Круг повторяется не больше ANUBIS_ATTEMPTS раз и только при 5xx на ответе.
-  // У портала несколько экземпляров Anubis без общего хранилища задач:
-  // задачу выдаёт один, ответ может попасть на другой, и тот отвечает 500
-  // «store: key not found» (проверено 07.12.2026). Новый круг — новая задача.
-  // Если ответ принят, а портал снова показывает проверку, повтор бесполезен.
-  for (let attempt = 1; ; attempt++) {
-    const retry = await fetchPortalText(url, "include");
-    if (!isAnubisPage(retry)) return retry;
-
-    const challenge = parseChallenge(retry);
-    const started = Date.now();
-    const solution = solveChallenge(challenge);
-    const passUrl = buildPassUrl(url, challenge, solution, Date.now() - started);
-
-    let passed;
-    try {
-      passed = await fetchPortalText(passUrl, "include");
-    } catch (e) {
-      if (e instanceof HttpError && e.status >= 500 && attempt < ANUBIS_ATTEMPTS) continue;
-      if (e instanceof HttpError && e.status >= 500) {
-        throw new AnubisError(
-          `Антибот-проверка портала дала сбой (${e.message}). Попробуйте позже.`
-        );
-      }
-      throw e;
-    }
-    if (!isAnubisPage(passed)) return passed;
-    throw new AnubisError(
-      "Портал не принял антибот-проверку. Попробуйте позже или откройте zakupki.gov.ru в браузере."
-    );
-  }
+// С декабря 2026 портал закрыл весь сайт, включая RSS, антибот-проверкой
+// Anubis. Порядок запросов и выбор credentials — в anubis-flow.js; здесь
+// только сам запрос с проверками адреса, статуса и размера.
+function fetchFeedText(url) {
+  return fetchWithAnubis(url, fetchPortalText);
 }
 
-async function fetchPortalText(url, credentials) {
+async function fetchPortalText(url, { credentials, redirect }) {
   // Проверяем ДО запроса: иначе адрес из настроек ушёл бы на любой сайт.
   // Для адреса ответа на антибот-проверку это тоже важно: он строится из
   // данных страницы портала (basePrefix), и не должен уводить на чужой хост.
@@ -441,19 +390,15 @@ async function fetchPortalText(url, credentials) {
     try {
       resp = await fetch(url, {
         cache: "no-store",
-        // Именно "follow", а не "error"/"manual". Запрет переадресации закрыл бы
-        // и внутренние переходы портала (смена пути, добавление слеша) — ленты
-        // сломались бы у всех разом. Уход с портала ловится ниже по resp.url:
-        // ответ чужого хоста не читается и не разбирается. Остаточный риск —
-        // один GET без cookie на адрес из редиректа, и он возможен только если
-        // сам портал начнёт перенаправлять RSS наружу.
-        redirect: "follow",
-        // Лента публичная, cookie для неё не нужны. Пользователь может быть
-        // авторизован на портале, и его сессионная cookie не должна уходить
-        // с каждой фоновой проверкой. Значение по умолчанию ("same-origin")
-        // при кросс-ориджин запросе тоже их не шлёт, но оно неявное: явный
-        // параметр фиксирует поведение и делает его проверяемым. "include"
-        // передаёт только fetchFeedText и только для ответа на антибот-проверку.
+        // Оба значения выбирает anubis-flow.js. За лентой — "follow": запрет
+        // переадресации закрыл бы внутренние переходы портала (смена пути,
+        // слеш), а уход с портала ловится ниже по resp.url — ответ чужого
+        // хоста не читается. Остаточный риск — один GET на адрес из редиректа,
+        // если сам портал начнёт перенаправлять ленту наружу. Ответ на
+        // антибот-проверку — "manual", ему переходы не нужны.
+        // credentials: "omit" для ленты, "include" — только после страницы
+        // антибот-проверки (см. anubis-flow.js и docs/privacy-policy.md).
+        redirect,
         credentials,
         signal: ctrl.signal,
         headers: { Accept: "application/rss+xml, application/atom+xml, application/xml, text/xml" },
@@ -465,6 +410,10 @@ async function fetchPortalText(url, credentials) {
       // любой внутренний TypeError и будет выдан за проблему с сертификатом.
       throw new NetworkError(String((e && e.message) || e));
     }
+
+    // redirect: "manual" и сервер ответил переходом: тело и адрес перехода
+    // недоступны (opaqueredirect), cookie из ответа браузер уже сохранил.
+    if (resp.type === "opaqueredirect") return { text: null, url };
 
     // Редирект мог увести с портала: проверка адреса до запроса этого не ловит,
     // переходы выполняет сам браузер. resp.url — финальный адрес после всех
@@ -490,7 +439,7 @@ async function fetchPortalText(url, credentials) {
     if (buf.byteLength > MAX_FEED_BYTES) {
       throw new Error(`Ответ слишком большой (${Math.round(buf.byteLength / 1024)} КБ) — это не похоже на RSS`);
     }
-    return decodeBody(buf, resp.headers.get("content-type"));
+    return { text: decodeBody(buf, resp.headers.get("content-type")), url: resp.url || url };
   } finally {
     clearTimeout(timer);
   }
@@ -507,61 +456,6 @@ function decodeBody(buf, contentType) {
     // Неизвестная кодировка в заголовке — не повод ронять ленту.
     return new TextDecoder("utf-8").decode(buf);
   }
-}
-
-class HttpError extends Error {
-  constructor(status, statusText) {
-    super(`HTTP ${status}${statusText ? " " + statusText : ""}`);
-    this.status = status;
-  }
-}
-
-// Сбой на транспортном уровне: DNS, offline, блокировка, недоверенный TLS.
-// Различить их из расширения нельзя — fetch отдаёт одинаковый TypeError.
-class NetworkError extends Error {}
-
-// Адрес вне портала закупок. Запрос не отправляется вообще.
-class ForbiddenUrlError extends Error {
-  constructor(url) {
-    super(`Адрес не с ${FEED_HOST}: ${url}`);
-  }
-}
-
-// Раскладывает исключение на машинно-читаемый kind + человеческий текст.
-// Специально НЕ утверждаем, что это сертификат: fetch отдаёт неотличимый
-// TypeError на DNS, offline, firewall и на недоверенный TLS. Формулировка
-// вероятностная, решение оставляем пользователю.
-function describeError(e) {
-  const raw = String((e && e.message) || e);
-
-  if (e && e.name === "AbortError") {
-    return { kind: "timeout", message: `Превышено время ожидания (${FETCH_TIMEOUT_MS / 1000} с)` };
-  }
-  if (e instanceof ForbiddenUrlError) {
-    return {
-      kind: "url",
-      message: `Ссылка должна вести на https://${FEED_HOST} — запрос не отправлен`,
-    };
-  }
-  if (e instanceof HttpError || /^HTTP \d/.test(raw)) {
-    return { kind: "http", message: raw };
-  }
-  if (e instanceof AnubisError) {
-    return { kind: "antibot", message: raw };
-  }
-  if (e instanceof NetworkError) {
-    return {
-      kind: "network",
-      message: "Не удалось соединиться с сервером (сеть, DNS или TLS)",
-      hint: "cert",
-    };
-  }
-  // Сбой моста в offscreen — это наша внутренняя проблема, а не кривой фид.
-  // Иначе такая ошибка выглядела бы для пользователя как «плохой RSS».
-  if (/establish connection|offscreen|receiving end/i.test(raw)) {
-    return { kind: "internal", message: "Не удалось запустить парсер: " + raw };
-  }
-  return { kind: "parse", message: raw };
 }
 
 async function notifyNew(feed, items, settings) {
