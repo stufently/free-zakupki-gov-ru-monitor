@@ -222,6 +222,11 @@ Source code: https://github.com/stufently/free-zakupki-gov-ru-monitor
 - **Consent screen должен быть в статусе Production.** Если оставить `Testing`,
   `refresh_token` протухнет ровно через 7 дней, и выкладка начнёт падать с
   `invalid_grant`. Скрипт распознаёт этот случай и пишет причину прямо в лог.
+- **Токен проверяется раз в неделю.** `cws-token-check.yml` (понедельник, 06:17
+  UTC, и вручную) обменивает `refresh_token` и читает статус товара, ничего не
+  меняя в Store. При сбое открывает issue «Chrome Web Store: токен выкладки не
+  работает». Заодно токен регулярно используется: неиспользуемый полгода Google
+  отзывает. Токен от 30.07.2026 умер незамеченным и всплыл только на релизе 0.2.3.
 - **Публикация идёт с текущими настройками видимости.** Если менять видимость в
   дашборде, API не сможет публиковать, пока хотя бы раз не опубликуете вручную.
 
@@ -242,8 +247,10 @@ Source code: https://github.com/stufently/free-zakupki-gov-ru-monitor
 
 ### Как получить `CWS_REFRESH_TOKEN`
 
-Токен получен и заведён в секреты 30.07.2026 — вся процедура ниже нужна только
-для ротации или если токен отозвали. В Google Cloud заведён проект
+Токен перевыпущен 08.12.2026 (прежний, от 30.07.2026, оказался мёртвым при
+консоли в Production) — процедура ниже нужна только для ротации или если
+еженедельная проверка открыла issue. После `gh secret set CWS_REFRESH_TOKEN`
+запустите вручную Actions → Chrome Web Store token check. В Google Cloud заведён проект
 `zakupki-monitor-store`: Chrome Web Store API включён, consent screen типа
 External переведён **в Production** (в статусе Testing токен живёт 7 дней),
 создан OAuth-клиент `zakupki-monitor CI release` (Web application) с redirect URI

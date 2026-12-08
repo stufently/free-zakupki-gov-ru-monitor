@@ -1,0 +1,65 @@
+name: Chrome Web Store token check
+
+# Раз в неделю проверяет, что refresh_token для выкладки в Store живой и даёт
+# доступ к товару. Токен от 30.07.2026 тихо умер и обнаружился только на релизе
+# 0.2.3 — выкладка упала, версия застряла до перевыпуска токена. Здесь же токен
+# регулярно используется: Google отзывает refresh_token, которым не пользовались
+# полгода. Ничего в Store не меняет (scripts/cws-deploy.sh, CWS_CHECK=true).
+#
+# При сбое открывает issue (или дописывает в открытый) — письмо об упавшем
+# scheduled-прогоне легко пропустить. GitHub отключает расписание после 60 дней
+# без коммитов в репозитории и заранее пишет об этом письмом; включить обратно —
+# Actions → этот workflow → Enable.
+
+on:
+  schedule:
+    - cron: "17 6 * * 1" # понедельник, 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chrome-web-store
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository == 'stufently/free-zakupki-gov-ru-monitor'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check Chrome Web Store credentials
+        env:
+          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
+          CWS_ITEM_ID: ${{ secrets.CWS_ITEM_ID }}
+          CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+          CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+          CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+          CWS_CHECK: "true"
+        run: bash scripts/cws-deploy.sh
+
+  report:
+    needs: check
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          TITLE="Chrome Web Store: токен выкладки не работает"
+          BODY="Еженедельная проверка упала: $RUN_URL
+
+          Причина — в логе шага «Check Chrome Web Store credentials». При \`invalid_grant\` токен нужно перевыпустить: docs/chrome-web-store.md, «Как получить CWS_REFRESH_TOKEN», затем \`gh secret set CWS_REFRESH_TOKEN\` и ручной запуск этого workflow."
+          NUM="$(gh issue list --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')"
+          if [ -n "$NUM" ]; then
+            gh issue comment "$NUM" --body "Снова упала: $RUN_URL"
+          else
+            gh issue create --title "$TITLE" --body "$BODY"
+          fi

@@ -85,9 +85,10 @@ function startMock(routes) {
   });
 }
 
-function run(base, env = {}) {
+function run(base, env = {}, { noZip = false } = {}) {
   return new Promise((resolve) => {
-    const child = spawn("bash", [SCRIPT, ZIP], {
+    // Проверка токена в CI идёт без собранного пакета: ZIP ей не нужен.
+    const child = spawn("bash", noZip ? [SCRIPT] : [SCRIPT, ZIP], {
       env: {
         ...process.env,
         CWS_API_BASE: base,
@@ -110,10 +111,10 @@ function run(base, env = {}) {
 
 const OK_TOKEN = { body: { access_token: "ya29.test", expires_in: 3600 } };
 
-async function scenario(name, routes, env, assert) {
+async function scenario(name, routes, env, assert, opts = {}) {
   console.log(`\n${name}`);
   const mock = await startMock(routes);
-  const res = await run(mock.base, env);
+  const res = await run(mock.base, env, opts);
   mock.server.close();
   assert(res, mock.hits);
 }
@@ -207,6 +208,7 @@ await scenario(
   ({ code, out }, hits) => {
     check("падает", code === 1, `код ${code}`);
     check("подсказывает про статус Testing", out.includes("Testing"));
+    check("называет и отзыв/неиспользование", out.includes("отозван"));
     check("до загрузки дело не доходит", !hits.includes("upload"));
   },
 );
@@ -246,6 +248,44 @@ await scenario(
     check("выпуск не валится из-за предупреждения", code === 0, `код ${code}`);
     check("предупреждение видно в логе", out.includes("Долгая проверка"));
   },
+);
+
+await scenario(
+  "10. Проверка токена: только чтение, без ZIP",
+  { token: OK_TOKEN, fetchStatus: { body: { lastAsyncUploadState: "SUCCEEDED" } } },
+  { CWS_CHECK: "true" },
+  ({ code, out }, hits) => {
+    check("выходит с нулём", code === 0, `код ${code}`);
+    check("читает статус товара", hits.includes("fetchStatus"));
+    check("ничего не загружает и не публикует", !hits.includes("upload") && !hits.includes("publish"));
+    check("сообщает, что токен живой", out.includes("Токен живой"));
+  },
+  { noZip: true },
+);
+
+await scenario(
+  "11. Проверка токена: мёртвый токен валит проверку",
+  { token: { status: 400, body: { error: "invalid_grant", error_description: "Token has been expired or revoked." } } },
+  { CWS_CHECK: "true" },
+  ({ code, out }, hits) => {
+    check("падает", code === 1, `код ${code}`);
+    check("называет invalid_grant", out.includes("invalid_grant"));
+    check("статус не запрашивает", !hits.includes("fetchStatus"));
+  },
+  { noZip: true },
+);
+
+await scenario(
+  "12. Проверка токена: токен чужого аккаунта (403 на товаре)",
+  { token: OK_TOKEN, fetchStatus: { status: 403, body: { error: { message: "The caller does not have permission" } } } },
+  { CWS_CHECK: "true" },
+  ({ code, out }, hits) => {
+    check("падает", code === 1, `код ${code}`);
+    check("называет HTTP-код", out.includes("HTTP 403"));
+    check("показывает ответ Store", out.includes("does not have permission"));
+    check("ничего не загружает", !hits.includes("upload"));
+  },
+  { noZip: true },
 );
 
 console.log(`\nPassed: ${pass}`);

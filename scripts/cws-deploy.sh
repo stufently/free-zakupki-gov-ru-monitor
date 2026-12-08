@@ -17,6 +17,10 @@
 #
 # CWS_UPLOAD=false  — не загружать, только опубликовать уже залитый пакет.
 # CWS_PUBLISH=false — только загрузить черновик, не отправлять на ревью.
+# CWS_CHECK=true    — ничего не менять: обменять refresh_token на access_token
+#                     и прочитать статус товара. Этим раз в неделю гоняется
+#                     .github/workflows/cws-token-check.yml, чтобы мёртвый токен
+#                     находился заранее, а не на релизе (как с 0.2.3).
 #
 # CWS_API_BASE и CWS_TOKEN_URL переопределяются в тестах (tests/cws-deploy.test.mjs),
 # чтобы гонять скрипт против локального мока, а не против настоящего Store.
@@ -31,6 +35,7 @@ API="${CWS_API_BASE:-https://chromewebstore.googleapis.com}"
 TOKEN_URL="${CWS_TOKEN_URL:-https://oauth2.googleapis.com/token}"
 DO_UPLOAD="${CWS_UPLOAD:-true}"
 DO_PUBLISH="${CWS_PUBLISH:-true}"
+DO_CHECK="${CWS_CHECK:-false}"
 # Пауза между опросами статуса. Вынесена в переменную только ради тестов: гонять
 # мок с настоящими десятисекундными паузами никто не станет.
 POLL="${CWS_POLL_SECONDS:-10}"
@@ -46,10 +51,12 @@ die() { echo "::error::$*" >&2; exit 1; }
 # соберёшь, а лог читает человек.
 dump() { jq . "$1" >&2 2>/dev/null || cat "$1" >&2; }
 
-[ "$DO_UPLOAD" = "true" ] || [ "$DO_PUBLISH" = "true" ] \
-  || die "CWS_UPLOAD и CWS_PUBLISH оба false — делать нечего"
+if [ "$DO_CHECK" != "true" ]; then
+  [ "$DO_UPLOAD" = "true" ] || [ "$DO_PUBLISH" = "true" ] \
+    || die "CWS_UPLOAD и CWS_PUBLISH оба false — делать нечего"
+fi
 
-if [ "$DO_UPLOAD" = "true" ]; then
+if [ "$DO_CHECK" != "true" ] && [ "$DO_UPLOAD" = "true" ]; then
   [ -n "$ZIP" ] || die "не передан путь к ZIP: scripts/cws-deploy.sh <файл.zip>"
   [ -f "$ZIP" ] || die "файл не найден: $ZIP"
 fi
@@ -79,16 +86,32 @@ TOKEN="$(jq -r '.access_token // empty' "$TMP/token.json")"
 if [ -z "$TOKEN" ]; then
   ERR="$(jq -r '[.error, .error_description] | map(select(. != null)) | join(": ")' "$TMP/token.json")"
   ERR="${ERR:-неизвестная ошибка}"
-  # invalid_grant почти всегда означает не «сломанный секрет», а протухший
-  # refresh_token: у OAuth-клиента с consent screen в статусе Testing он живёт
-  # ровно 7 дней. Лечится переводом приложения в Production, а не перевыпуском.
+  # invalid_grant — refresh_token мёртв: отозван, сменён пароль аккаунта,
+  # consent screen в статусе Testing (там токен живёт 7 дней) или токеном не
+  # пользовались полгода. Так умер токен от 30.07.2026 при консоли в Production.
   if [ "$(jq -r '.error // empty' "$TMP/token.json")" = "invalid_grant" ]; then
-    die "refresh_token недействителен ($ERR). Частая причина: OAuth consent screen остался в статусе Testing — там refresh_token живёт 7 дней. Переведите приложение в Production и получите токен заново."
+    die "refresh_token недействителен ($ERR). Возможные причины: OAuth consent screen в статусе Testing (токен живёт 7 дней), токен отозван или не использовался полгода. Проверьте статус Production и получите токен заново (docs/chrome-web-store.md, «Как получить CWS_REFRESH_TOKEN»)."
   fi
   die "не удалось получить access_token: $ERR"
 fi
 
 AUTH=(-H "Authorization: Bearer $TOKEN")
+
+# ------------------------------------------------------------------- проверка
+
+# Только чтение: токен живой и даёт доступ именно к нашему товару. Один обмен
+# токена этого не доказывает — refresh_token от чужого аккаунта обменяется, а
+# загрузка потом упадёт с 403.
+if [ "$DO_CHECK" = "true" ]; then
+  CODE="$("${CURL[@]}" "${AUTH[@]}" -o "$TMP/status.json" -w '%{http_code}' \
+    "${API}/v2/${ITEM}:fetchStatus")" || die "запрос статуса не ушёл (сеть/DNS/таймаут)"
+  if [ "$CODE" != "200" ]; then
+    dump "$TMP/status.json"
+    die "токен обменялся, но доступа к товару нет: HTTP $CODE"
+  fi
+  echo "Токен живой, доступ к товару есть."
+  exit 0
+fi
 
 # -------------------------------------------------------------------- загрузка
 
