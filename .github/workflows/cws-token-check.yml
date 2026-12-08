@@ -19,9 +19,9 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: chrome-web-store
-  cancel-in-progress: false
+# Без concurrency-группы chrome-web-store: новый запуск в группе вытесняет
+# ОЖИДАЮЩИЙ (даже при cancel-in-progress: false), и проверка могла бы отменить
+# стоящую в очереди выкладку из release.yml. Сама проверка только читает.
 
 jobs:
   check:
@@ -53,11 +53,16 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          TITLE="Chrome Web Store: токен выкладки не работает"
-          BODY="Еженедельная проверка упала: $RUN_URL
+          # Заголовок нейтральный: упасть может и сеть, и 5xx Google, а не только
+          # токен. Причина — в логе прогона.
+          TITLE="Chrome Web Store: еженедельная проверка токена упала"
+          BODY="Проверка упала: $RUN_URL
 
-          Причина — в логе шага «Check Chrome Web Store credentials». При \`invalid_grant\` токен нужно перевыпустить: docs/chrome-web-store.md, «Как получить CWS_REFRESH_TOKEN», затем \`gh secret set CWS_REFRESH_TOKEN\` и ручной запуск этого workflow."
-          NUM="$(gh issue list --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')"
+          Причина — в логе шага «Check Chrome Web Store credentials». Сеть или 5xx от Google — просто перезапустите. При \`invalid_grant\` или HTTP 401/403 токен нужно перевыпустить: docs/chrome-web-store.md, «Как получить CWS_REFRESH_TOKEN», затем \`gh secret set CWS_REFRESH_TOKEN\` и ручной запуск этого workflow."
+          # Поиск GitHub нечёткий — сверяем заголовок целиком, чтобы не писать
+          # в посторонний issue с похожими словами.
+          gh issue list --state open --search "in:title \"$TITLE\"" --json number,title > issues.json
+          NUM="$(jq -r --arg t "$TITLE" '[.[] | select(.title == $t)][0].number // empty' issues.json)"
           if [ -n "$NUM" ]; then
             gh issue comment "$NUM" --body "Снова упала: $RUN_URL"
           else
