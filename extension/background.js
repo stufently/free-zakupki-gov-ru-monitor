@@ -15,6 +15,7 @@ import {
   markAllRecentRead,
   clearRecent,
   hideRecent,
+  withoutHidden,
   feedKey,
   isAllowedFeedUrl,
 } from "./storage.js";
@@ -354,11 +355,18 @@ async function checkFeed(feed, state, key) {
   // в этом проходе не считали те же item'ы fresh снова.
   state.seenIds[key] = Array.from(new Set([...(state.seenIds[key] || []), ...ids]));
 
+  // Скрытые пользователем закупки помечаем виденными (выше), но не показываем
+  // и не уведомляем о них — в том числе когда та же закупка впервые пришла из
+  // другой ленты. Фильтруем ДО среза первого запуска: иначе скрытые занимали
+  // бы его 10 мест. Снапшот state свежий: скрытие идёт через ту же очередь.
+  const visible = withoutHidden(fresh, state.hiddenIds);
+  if (visible.length === 0) return [];
+
   // description целиком НЕ сохраняем: это самое объёмное поле записи.
   // Из него берём только несколько коротких полей (объект закупки, заказчик,
   // начальная цена, этап, дата размещения) — их показывает подсказка при
   // наведении в popup (issue #24).
-  const enriched = fresh.map((it) => ({
+  const enriched = visible.map((it) => ({
     feedId: feed.id,
     feedTitle: feed.title || parsed.channelTitle,
     // id записи (guid || link || title) — тот же, которым markSeen помечает

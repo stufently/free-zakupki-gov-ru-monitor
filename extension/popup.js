@@ -10,7 +10,36 @@ if (new URLSearchParams(location.search).has("tab")) {
   $("#open-tab").hidden = true;
 }
 
-document.addEventListener("DOMContentLoaded", () => render());
+document.addEventListener("DOMContentLoaded", () => scheduleRender());
+
+// Список во вкладке живёт долго: фоновая проверка, скрытие или «Очистить»
+// в popup должны сразу отражаться и в нём.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local") return;
+  if ("recent" in changes || "feeds" in changes || "status" in changes) scheduleRender();
+});
+
+// render() асинхронный и очищает список перед заполнением: два параллельных
+// вызова перемешали бы строки. Перерисовки идут по одной, лишние схлопываются.
+let rendering = null;
+let renderAgain = false;
+function scheduleRender() {
+  if (rendering) {
+    renderAgain = true;
+    return rendering;
+  }
+  rendering = (async () => {
+    try {
+      do {
+        renderAgain = false;
+        await render();
+      } while (renderAgain);
+    } finally {
+      rendering = null;
+    }
+  })();
+  return rendering;
+}
 
 $("#open-tab").addEventListener("click", () => {
   chrome.tabs.create({ url: chrome.runtime.getURL("popup.html?tab=1") });
@@ -25,7 +54,7 @@ $("#check-now").addEventListener("click", async () => {
     return;
   }
   setStatus(res.totalNew > 0 ? `Новых: ${res.totalNew}` : "Новых нет");
-  await render();
+  await scheduleRender();
 });
 
 $("#open-options").addEventListener("click", () => chrome.runtime.openOptionsPage());
@@ -39,7 +68,7 @@ $("#clear").addEventListener("click", async () => {
     setStatus("Ошибка: " + (res?.error || "неизвестно"));
     return;
   }
-  await render();
+  await scheduleRender();
 });
 
 $("#read-all").addEventListener("click", async () => {
@@ -50,7 +79,7 @@ $("#read-all").addEventListener("click", async () => {
     setStatus("Ошибка: " + (res?.error || "неизвестно"));
     return;
   }
-  await render();
+  await scheduleRender();
 });
 
 // Перерисовка сохраняет раскрытые группы и прокрутку: иначе скрытие записи
@@ -192,7 +221,7 @@ async function hideItem(item) {
     setStatus("Ошибка: " + (res?.error || "неизвестно"));
     return;
   }
-  await render();
+  await scheduleRender();
 }
 
 function setStatus(text) {

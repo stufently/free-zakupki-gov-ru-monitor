@@ -566,6 +566,8 @@ function fixture(name) {
   assert(g && g.stage === "Работа комиссии", `preview: этап в конце строки: ${g && g.stage}`);
   assert(g && g.subject === "Поставка бумагиРазмещение выполняется по: 44-ФЗ",
     `preview: подпись, приклеенная к кириллице, не считается подписью: ${g && g.subject}`);
+  assert(P.extractPreview("Параметры поиска: Заказчик: ООО Фильтр Искомое слово (словосочетание): охрана") === null,
+    "preview: описание обрезано внутри параметров поиска — фильтр не выдаётся за заказчика");
   assert(P.extractPreview("") === null && P.extractPreview(null) === null && P.extractPreview("просто текст") === null,
     "preview: пустое/без подписей → null");
   const long = P.extractPreview("Наименование Заказчика: " + "А".repeat(500));
@@ -618,6 +620,18 @@ function fixture(name) {
   assert(S.mergeRecent([noLink], [], { hidden: ["guid-7"] }).length === 0, "скрытая по id (без link) не возвращается");
   assert(S.hiddenKey(mk("a", 1)) === "https://zakupki.gov.ru/a/1" && S.hiddenKey(noLink) === "guid-7" && S.hiddenKey({ title: "t" }) === "",
     "hiddenKey: link, иначе id, иначе пусто");
+  assert(S.hiddenKey({ id: "Поставка бумаги", title: "Поставка бумаги" }) === "",
+    "hiddenKey: id = заголовок (нет guid и link) — не ключ, иначе скрылись бы чужие закупки");
+
+  // withoutHidden: фильтр в checkFeed до уведомлений и среза первого запуска.
+  const raw = [mk("a", 1), mk("a", 2), { id: "T", title: "T" }];
+  const vis = S.withoutHidden(raw, ["https://zakupki.gov.ru/a/1", "T"]);
+  assert(vis.length === 2 && vis[0].id === "a-2" && vis[1].id === "T", `withoutHidden: ${vis.map((e) => e.id)}`);
+  assert(S.withoutHidden(raw, []) === raw && S.withoutHidden(raw, undefined) === raw, "withoutHidden: без скрытых — тот же массив");
+
+  // Повторная находка прочитанной записи (после «Сбросить») остаётся прочитанной.
+  const reread = S.mergeRecent([mk("a", 1), mk("a", 2)], [mk("a", 1, { read: true })], {});
+  assert(reread.length === 2 && reread[0].read === true && !reread[1].read, `прочитанность переносится на свежую копию: ${JSON.stringify(reread.map((e) => e.read))}`);
 
   // addHiddenKeys: FIFO с потолком, пустые ключи пропускаются, повтор освежает.
   let h = S.addHiddenKeys([], ["k1", "", "k2", "k3"], 3);

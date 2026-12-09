@@ -79,6 +79,10 @@ export function extractPreview(description) {
   // («Заказчик» как фильтр поиска) путали бы поля самой закупки.
   const found = text.indexOf("Найденный результат:");
   if (found !== -1) text = text.slice(found);
+  // Параметры поиска есть, а результата нет — описание обрезано внутри
+  // параметров (stripHtml режет по 2000 символов). Всё, что осталось, —
+  // фильтры поиска, а не поля закупки.
+  else if (text.includes("Параметры поиска:")) return null;
 
   const marks = [];
   LABEL_RE.lastIndex = 0;

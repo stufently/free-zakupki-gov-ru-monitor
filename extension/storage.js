@@ -166,10 +166,22 @@ export async function markSeen(urlKey, ids, limit) {
 // нет), их убирает только сам вызов hideRecent.
 export function hiddenKey(entry) {
   if (!entry) return "";
-  return entry.link || entry.id || "";
+  if (entry.link) return entry.link;
+  // id, совпадающий с заголовком, — запасной id записи без guid и link
+  // (rss.js). Заголовки у разных закупок повторяются, поэтому такой ключ
+  // скрыл бы чужие закупки — не запоминаем.
+  if (entry.id && entry.id !== entry.title) return entry.id;
+  return "";
 }
 
 export const HIDDEN_LIMIT = 3000;
+
+// Записи ленты без скрытых пользователем — для уведомлений и «Недавних».
+export function withoutHidden(items, hiddenIds) {
+  const hidden = new Set(hiddenIds || []);
+  if (hidden.size === 0) return items;
+  return items.filter((it) => !hidden.has(hiddenKey(it)));
+}
 
 // Добавляет ключи в список скрытых. FIFO с потолком: самые старые скрытия
 // забываются первыми — к этому времени закупка давно ушла из ленты и в seenIds,
@@ -203,16 +215,24 @@ export function mergeRecent(entries, current, { perFeed = 20, total = 500, hidde
   // Записи, сохранённые до появления id (старые версии), НЕ дедуплицируем:
   // надёжного ключа для них нет (link нет, title может совпадать у разных
   // тендеров), и выбросить живую запись хуже, чем оставить потенциальный дубль.
+  // Прочитанность переносится на свежую копию той же записи (повторная
+  // находка после «Сбросить»): иначе прочитанная закупка снова стала бы
+  // непрочитанной и подняла бы badge.
+  const readKeys = new Set();
+  for (const e of current) {
+    if (e.read && (e.id || e.link)) readKeys.add(`${e.feedId}:${e.id || e.link}`);
+  }
   const seen = new Set();
   const counts = new Map();
   const recent = [];
-  for (const entry of [...entries, ...current]) {
+  for (let entry of [...entries, ...current]) {
     const hk = hiddenKey(entry);
     if (hk && hiddenSet.has(hk)) continue;
     if (entry.id || entry.link) {
       const key = `${entry.feedId}:${entry.id || entry.link}`;
       if (seen.has(key)) continue;
       seen.add(key);
+      if (!entry.read && readKeys.has(key)) entry = { ...entry, read: true };
     }
     const feedCount = counts.get(entry.feedId) || 0;
     if (feedCount >= perFeedCap) continue;
