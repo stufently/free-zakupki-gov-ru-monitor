@@ -1,8 +1,21 @@
 import { getState, feedKey } from "./storage.js";
+import { previewTooltip } from "./preview.js";
 
 const $ = (sel) => document.querySelector(sel);
 
-document.addEventListener("DOMContentLoaded", render);
+// Тот же popup.html, открытый во вкладке (кнопка ⤢): окно popup нельзя
+// растянуть, а вкладка — во всю ширину и высоту браузера.
+if (new URLSearchParams(location.search).has("tab")) {
+  document.documentElement.classList.add("tab");
+  $("#open-tab").hidden = true;
+}
+
+document.addEventListener("DOMContentLoaded", () => render());
+
+$("#open-tab").addEventListener("click", () => {
+  chrome.tabs.create({ url: chrome.runtime.getURL("popup.html?tab=1") });
+  window.close();
+});
 
 $("#check-now").addEventListener("click", async () => {
   setStatus("Проверяю…");
@@ -40,9 +53,16 @@ $("#read-all").addEventListener("click", async () => {
   await render();
 });
 
+// Перерисовка сохраняет раскрытые группы и прокрутку: иначе скрытие записи
+// в середине длинного списка сворачивало бы всё и уводило наверх.
 async function render() {
-  const state = await getState();
   const list = $("#recent");
+  const hadGroups = list.querySelector("li.group") !== null;
+  const openGroups = new Set(
+    Array.from(list.querySelectorAll("li.group > details[open]")).map((d) => d.dataset.feedId)
+  );
+  const scrollTop = list.scrollTop;
+  const state = await getState();
   list.innerHTML = "";
 
   if (state.feeds.length === 0) {
@@ -97,10 +117,11 @@ async function render() {
       // details/summary вместо div + JS-тогглер: сворачивание работает
       // и с клавиатуры (Tab + Enter/Space) без единой строки JS.
       const details = document.createElement("details");
+      details.dataset.feedId = feedId;
       // Первую (самую свежую) группу раскрываем сразу — иначе список до
       // первого клика выглядит пустым. Остальные свёрнуты: старые записи
-      // не мешают видеть свежие.
-      if (first) details.open = true;
+      // не мешают видеть свежие. При перерисовке — как было у пользователя.
+      details.open = hadGroups ? openGroups.has(feedId) : first;
       first = false;
 
       // Метка группы — актуальное название ленты из настроек; для записей
@@ -121,10 +142,17 @@ async function render() {
         const li = document.createElement("li");
         li.innerHTML = `
           <div class="title"></div>
-          <div class="meta"><span class="date"></span></div>
+          <div class="meta"><span class="date"></span><button type="button" class="hide" title="Скрыть закупку: убрать из списка, при следующих проверках она не вернётся">Скрыть</button></div>
         `;
         const title = li.querySelector(".title");
         title.textContent = item.title;
+        // Подсказка при наведении: объект, заказчик, цена, этап — из уже
+        // сохранённых полей записи, без запросов к порталу.
+        li.title = previewTooltip(item);
+        li.querySelector(".hide").addEventListener("click", (event) => {
+          event.stopPropagation();
+          hideItem(item);
+        });
         // Непрочитанные — жирным: новая запись сразу выделяется в списке.
         if (!item.read) title.classList.add("unread");
         li.querySelector(".date").textContent = formatDate(item.pubDate || item.foundAt);
@@ -154,6 +182,17 @@ async function render() {
   }
 
   $("#count").textContent = `Лент: ${state.feeds.length}, в списке: ${state.recent.length}`;
+  list.scrollTop = scrollTop;
+}
+
+async function hideItem(item) {
+  // Через service worker: recent пишут и фоновые проверки (pushRecent).
+  const res = await chrome.runtime.sendMessage({ type: "hideRecent", item });
+  if (!res || !res.ok) {
+    setStatus("Ошибка: " + (res?.error || "неизвестно"));
+    return;
+  }
+  await render();
 }
 
 function setStatus(text) {

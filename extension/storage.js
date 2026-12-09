@@ -5,6 +5,8 @@
 //                          (не feed.id!), чтобы при правке URL автоматически считать
 //                          ленту новой и не спамить старыми guid'ами.
 //   recent[]             — последние найденные записи (для popup)
+//   hiddenIds[]          — ключи записей, скрытых пользователем в popup
+//                          (link || id), чтобы они не возвращались
 //   status{urlKey: {..}} — диагностика последней проверки каждой ленты
 //   settings             — расписание и параметры уведомлений
 
@@ -13,13 +15,20 @@ const DEFAULTS = {
   seenIds: {},
   initialized: {}, // {urlKey: true} — флаг "первый запуск завершён"
   recent: [],
+  hiddenIds: [],
   // {urlKey: {lastAttemptAt, lastSuccessAt, lastItemCount, lastError:{kind,message,at}}}
   // Без этого фоновые сбои были невидимы: пользователь видел «новых нет»
   // и при упавшем парсере, и при недоверенном TLS-сертификате.
   status: {},
   settings: {
     intervalMinutes: 10, // default — каждые 10 минут (минимум Chrome alarms = 1 мин)
-    maxRecent: 50,
+    // «Недавние» ограничены по каждой ленте, а не общим числом: при общем
+    // лимите 50 и 17 лентах (первый запуск кладёт до 10 записей с ленты)
+    // в popup доживали записи только 5–7 лент (issue #24). Прежний ключ
+    // maxRecent (50) мог остаться в сохранённых настройках — он больше не
+    // читается.
+    recentPerFeed: 20,
+    recentLimit: 500,
     notifyMaxAtOnce: 3,
     seenLimit: 5000,
   },
@@ -75,6 +84,7 @@ export async function getState() {
     seenIds: all.seenIds || DEFAULTS.seenIds,
     initialized: all.initialized || DEFAULTS.initialized,
     recent: all.recent || DEFAULTS.recent,
+    hiddenIds: all.hiddenIds || DEFAULTS.hiddenIds,
     status: all.status || DEFAULTS.status,
     settings: { ...DEFAULTS.settings, ...(all.settings || {}) },
   };
@@ -150,8 +160,40 @@ export async function markSeen(urlKey, ids, limit) {
   await chrome.storage.local.set({ seenIds: seen });
 }
 
-export async function pushRecent(entries) {
-  const cur = await getState();
+// Ключ записи для скрытия: ссылка на закупку, иначе id. Скрытие сквозное
+// по всем лентам: закупка, которая не интересна, не интересна и в соседнем
+// пересекающемся поиске. Записи без link и id скрыть навсегда нельзя (ключа
+// нет), их убирает только сам вызов hideRecent.
+export function hiddenKey(entry) {
+  if (!entry) return "";
+  return entry.link || entry.id || "";
+}
+
+export const HIDDEN_LIMIT = 3000;
+
+// Добавляет ключи в список скрытых. FIFO с потолком: самые старые скрытия
+// забываются первыми — к этому времени закупка давно ушла из ленты и в seenIds,
+// так что вернуться ей неоткуда, кроме ручного «Сбросить».
+export function addHiddenKeys(hidden, keys, limit = HIDDEN_LIMIT) {
+  const set = new Set(hidden || []);
+  for (const k of keys) {
+    if (!k) continue;
+    set.delete(k); // повторное скрытие освежает позицию
+    set.add(k);
+  }
+  const arr = Array.from(set);
+  return arr.length > limit ? arr.slice(-limit) : arr;
+}
+
+// Собирает итоговый recent: новые записи впереди, затем старые. Чистая
+// функция — её проверяют тесты, pushRecent только читает и пишет хранилище.
+//   - дедупликация по feedId + (id || link);
+//   - скрытые пользователем записи не попадают в список;
+//   - не больше perFeed записей с одной ленты и total всего.
+export function mergeRecent(entries, current, { perFeed = 20, total = 500, hidden = [] } = {}) {
+  const hiddenSet = hidden instanceof Set ? hidden : new Set(hidden);
+  const perFeedCap = Math.max(1, Number(perFeed) || 20);
+  const totalCap = Math.max(perFeedCap, Number(total) || 500);
   // Дедупликация: одна и та же запись не должна занимать два слота recent.
   // Ключ = feedId + идентификатор записи. Идентификатор — тот же id, которым
   // markSeen помечает запись виденной (guid || link || title):
@@ -162,17 +204,52 @@ export async function pushRecent(entries) {
   // надёжного ключа для них нет (link нет, title может совпадать у разных
   // тендеров), и выбросить живую запись хуже, чем оставить потенциальный дубль.
   const seen = new Set();
+  const counts = new Map();
   const recent = [];
-  for (const entry of [...entries, ...cur.recent]) {
+  for (const entry of [...entries, ...current]) {
+    const hk = hiddenKey(entry);
+    if (hk && hiddenSet.has(hk)) continue;
     if (entry.id || entry.link) {
       const key = `${entry.feedId}:${entry.id || entry.link}`;
       if (seen.has(key)) continue;
       seen.add(key);
     }
+    const feedCount = counts.get(entry.feedId) || 0;
+    if (feedCount >= perFeedCap) continue;
+    counts.set(entry.feedId, feedCount + 1);
     recent.push(entry);
-    if (recent.length >= cur.settings.maxRecent) break;
+    if (recent.length >= totalCap) break;
   }
+  return recent;
+}
+
+export async function pushRecent(entries) {
+  const cur = await getState();
+  const recent = mergeRecent(entries, cur.recent, {
+    perFeed: cur.settings.recentPerFeed,
+    total: cur.settings.recentLimit,
+    hidden: cur.hiddenIds,
+  });
   await chrome.storage.local.set({ recent });
+}
+
+// Убирает запись из recent и запоминает её ключ, чтобы следующие проверки
+// не вернули её (в том числе после «Сбросить» ленты). Вызывать через сообщение
+// "hideRecent" в background.js — сериализуется с pushRecent.
+export function applyHide(recent, hiddenIds, item, limit = HIDDEN_LIMIT) {
+  const key = hiddenKey(item);
+  const nextRecent = recent.filter(
+    (e) => !sameRecentEntry(e, item) && !(key && hiddenKey(e) === key)
+  );
+  const nextHidden = key ? addHiddenKeys(hiddenIds, [key], limit) : hiddenIds || [];
+  return { recent: nextRecent, hiddenIds: nextHidden };
+}
+
+export async function hideRecent(item) {
+  if (!item) return;
+  const cur = await getState();
+  const next = applyHide(cur.recent, cur.hiddenIds, item);
+  await chrome.storage.local.set(next);
 }
 
 export async function clearRecent() {
@@ -198,7 +275,7 @@ export async function markAllRecentRead() {
   await chrome.storage.local.set({ recent });
 }
 
-function sameRecentEntry(a, b) {
+export function sameRecentEntry(a, b) {
   if (a.feedId !== b.feedId) return false;
   // Записи с id сопоставляем по id; старые записи без id (до появления поля) —
   // по link. Совпадения title недостаточно: у разных тендеров он может
