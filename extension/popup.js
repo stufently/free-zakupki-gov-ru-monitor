@@ -1,8 +1,50 @@
 import { getState, feedKey } from "./storage.js";
+import { previewTooltip } from "./preview.js";
 
 const $ = (sel) => document.querySelector(sel);
 
-document.addEventListener("DOMContentLoaded", render);
+// Тот же popup.html, открытый во вкладке (кнопка ⤢): окно popup нельзя
+// растянуть, а вкладка — во всю ширину и высоту браузера.
+if (new URLSearchParams(location.search).has("tab")) {
+  document.documentElement.classList.add("tab");
+  $("#open-tab").hidden = true;
+}
+
+document.addEventListener("DOMContentLoaded", () => scheduleRender());
+
+// Список во вкладке живёт долго: фоновая проверка, скрытие или «Очистить»
+// в popup должны сразу отражаться и в нём.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local") return;
+  if ("recent" in changes || "feeds" in changes || "status" in changes) scheduleRender();
+});
+
+// render() асинхронный и очищает список перед заполнением: два параллельных
+// вызова перемешали бы строки. Перерисовки идут по одной, лишние схлопываются.
+let rendering = null;
+let renderAgain = false;
+function scheduleRender() {
+  if (rendering) {
+    renderAgain = true;
+    return rendering;
+  }
+  rendering = (async () => {
+    try {
+      do {
+        renderAgain = false;
+        await render();
+      } while (renderAgain);
+    } finally {
+      rendering = null;
+    }
+  })();
+  return rendering;
+}
+
+$("#open-tab").addEventListener("click", () => {
+  chrome.tabs.create({ url: chrome.runtime.getURL("popup.html?tab=1") });
+  window.close();
+});
 
 $("#check-now").addEventListener("click", async () => {
   setStatus("Проверяю…");
@@ -12,7 +54,7 @@ $("#check-now").addEventListener("click", async () => {
     return;
   }
   setStatus(res.totalNew > 0 ? `Новых: ${res.totalNew}` : "Новых нет");
-  await render();
+  await scheduleRender();
 });
 
 $("#open-options").addEventListener("click", () => chrome.runtime.openOptionsPage());
@@ -26,7 +68,7 @@ $("#clear").addEventListener("click", async () => {
     setStatus("Ошибка: " + (res?.error || "неизвестно"));
     return;
   }
-  await render();
+  await scheduleRender();
 });
 
 $("#read-all").addEventListener("click", async () => {
@@ -37,12 +79,19 @@ $("#read-all").addEventListener("click", async () => {
     setStatus("Ошибка: " + (res?.error || "неизвестно"));
     return;
   }
-  await render();
+  await scheduleRender();
 });
 
+// Перерисовка сохраняет раскрытые группы и прокрутку: иначе скрытие записи
+// в середине длинного списка сворачивало бы всё и уводило наверх.
 async function render() {
-  const state = await getState();
   const list = $("#recent");
+  const hadGroups = list.querySelector("li.group") !== null;
+  const openGroups = new Set(
+    Array.from(list.querySelectorAll("li.group > details[open]")).map((d) => d.dataset.feedId)
+  );
+  const scrollTop = list.scrollTop;
+  const state = await getState();
   list.innerHTML = "";
 
   if (state.feeds.length === 0) {
@@ -97,10 +146,11 @@ async function render() {
       // details/summary вместо div + JS-тогглер: сворачивание работает
       // и с клавиатуры (Tab + Enter/Space) без единой строки JS.
       const details = document.createElement("details");
+      details.dataset.feedId = feedId;
       // Первую (самую свежую) группу раскрываем сразу — иначе список до
       // первого клика выглядит пустым. Остальные свёрнуты: старые записи
-      // не мешают видеть свежие.
-      if (first) details.open = true;
+      // не мешают видеть свежие. При перерисовке — как было у пользователя.
+      details.open = hadGroups ? openGroups.has(feedId) : first;
       first = false;
 
       // Метка группы — актуальное название ленты из настроек; для записей
@@ -121,10 +171,17 @@ async function render() {
         const li = document.createElement("li");
         li.innerHTML = `
           <div class="title"></div>
-          <div class="meta"><span class="date"></span></div>
+          <div class="meta"><span class="date"></span><button type="button" class="hide" title="Скрыть закупку: убрать из списка, при следующих проверках она не вернётся">Скрыть</button></div>
         `;
         const title = li.querySelector(".title");
         title.textContent = item.title;
+        // Подсказка при наведении: объект, заказчик, цена, этап — из уже
+        // сохранённых полей записи, без запросов к порталу.
+        li.title = previewTooltip(item);
+        li.querySelector(".hide").addEventListener("click", (event) => {
+          event.stopPropagation();
+          hideItem(item);
+        });
         // Непрочитанные — жирным: новая запись сразу выделяется в списке.
         if (!item.read) title.classList.add("unread");
         li.querySelector(".date").textContent = formatDate(item.pubDate || item.foundAt);
@@ -154,6 +211,17 @@ async function render() {
   }
 
   $("#count").textContent = `Лент: ${state.feeds.length}, в списке: ${state.recent.length}`;
+  list.scrollTop = scrollTop;
+}
+
+async function hideItem(item) {
+  // Через service worker: recent пишут и фоновые проверки (pushRecent).
+  const res = await chrome.runtime.sendMessage({ type: "hideRecent", item });
+  if (!res || !res.ok) {
+    setStatus("Ошибка: " + (res?.error || "неизвестно"));
+    return;
+  }
+  await scheduleRender();
 }
 
 function setStatus(text) {

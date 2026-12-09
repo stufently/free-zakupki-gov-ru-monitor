@@ -14,10 +14,13 @@ import {
   markRecentRead,
   markAllRecentRead,
   clearRecent,
+  hideRecent,
+  withoutHidden,
   feedKey,
   isAllowedFeedUrl,
 } from "./storage.js";
 import { fetchWithAnubis } from "./anubis-flow.js";
+import { extractPreview } from "./preview.js";
 import {
   FETCH_TIMEOUT_MS,
   HttpError,
@@ -78,14 +81,17 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   // Отметка прочитанности — тоже в общую очередь: recent пишут и pushRecent
   // из фоновой проверки, прямой вызов из popup гонился бы с ним.
+  // Badge считает непрочитанные — после отметки его пересчитываем.
   if (msg && msg.type === "markRead") {
     runSerialized(() => markRecentRead(msg.item))
+      .then(() => updateBadge())
       .then(() => sendResponse({ ok: true }))
       .catch((e) => sendResponse({ ok: false, error: String(e) }));
     return true; // async
   }
   if (msg && msg.type === "markAllRead") {
     runSerialized(markAllRecentRead)
+      .then(() => updateBadge())
       .then(() => sendResponse({ ok: true }))
       .catch((e) => sendResponse({ ok: false, error: String(e) }));
     return true; // async
@@ -95,6 +101,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   // записи из чужого снапшота. Badge пересчитываем здесь же — после очистки.
   if (msg && msg.type === "clearRecent") {
     runSerialized(clearRecent)
+      .then(() => updateBadge())
+      .then(() => sendResponse({ ok: true }))
+      .catch((e) => sendResponse({ ok: false, error: String(e) }));
+    return true; // async
+  }
+  // Ручное скрытие закупки в popup: убрать из recent и запомнить ключ, чтобы
+  // следующие проверки её не вернули. Через очередь — recent пишет и pushRecent.
+  if (msg && msg.type === "hideRecent") {
+    runSerialized(() => hideRecent(msg.item))
       .then(() => updateBadge())
       .then(() => sendResponse({ ok: true }))
       .catch((e) => sendResponse({ ok: false, error: String(e) }));
@@ -340,10 +355,18 @@ async function checkFeed(feed, state, key) {
   // в этом проходе не считали те же item'ы fresh снова.
   state.seenIds[key] = Array.from(new Set([...(state.seenIds[key] || []), ...ids]));
 
-  // description намеренно НЕ сохраняем: он не показывается ни в popup, ни в
-  // уведомлении, а это самое объёмное поле записи. Хранить содержимое страниц
-  // портала «на всякий случай» незачем — ни пользователю, ни ревью Store.
-  const enriched = fresh.map((it) => ({
+  // Скрытые пользователем закупки помечаем виденными (выше), но не показываем
+  // и не уведомляем о них — в том числе когда та же закупка впервые пришла из
+  // другой ленты. Фильтруем ДО среза первого запуска: иначе скрытые занимали
+  // бы его 10 мест. Снапшот state свежий: скрытие идёт через ту же очередь.
+  const visible = withoutHidden(fresh, state.hiddenIds);
+  if (visible.length === 0) return [];
+
+  // description целиком НЕ сохраняем: это самое объёмное поле записи.
+  // Из него берём только несколько коротких полей (объект закупки, заказчик,
+  // начальная цена, этап, дата размещения) — их показывает подсказка при
+  // наведении в popup (issue #24).
+  const enriched = visible.map((it) => ({
     feedId: feed.id,
     feedTitle: feed.title || parsed.channelTitle,
     // id записи (guid || link || title) — тот же, которым markSeen помечает
@@ -353,6 +376,7 @@ async function checkFeed(feed, state, key) {
     title: it.title,
     link: it.link,
     pubDate: it.pubDate,
+    ...withPreview(it.description),
     foundAt: new Date().toISOString(),
   }));
 
@@ -365,6 +389,11 @@ async function checkFeed(feed, state, key) {
   }
   await pushRecent(enriched);
   return enriched;
+}
+
+function withPreview(description) {
+  const preview = extractPreview(description);
+  return preview ? { preview } : {};
 }
 
 // С декабря 2026 портал закрыл весь сайт, включая RSS, антибот-проверкой
@@ -495,11 +524,14 @@ function sleep(ms) {
 }
 
 async function updateBadge() {
-  // Показываем количество записей в "recent" — это и есть непрочитанные с прошлого "очистить".
+  // Показываем количество непрочитанных записей в "recent". Раньше считались
+  // все записи списка; с лимитом по каждой ленте (до 20 × число лент) это
+  // число перестало что-либо значить. Клик по записи, «Отметить всё
+  // прочитанным» и скрытие закупки badge пересчитывают.
   // Если при этом какая-то активная лента сломана — badge краснеет: молчаливый
   // отказ ленты выглядел точно так же, как "новых нет".
   const { recent, feeds, status } = await getState();
-  const count = recent.length;
+  const count = recent.filter((e) => !e.read).length;
   const broken = feeds.some(
     (f) => f.url && f.enabled !== false && status[feedKey(f)] && status[feedKey(f)].lastError
   );

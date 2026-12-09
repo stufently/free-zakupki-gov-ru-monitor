@@ -16,9 +16,11 @@ Chrome-расширение (MV3): следит за RSS-лентами поис
 - `extension/anubis-flow.js` — порядок запросов и выбор credentials/redirect
   (сеть передаётся параметром, сценарии — в `run.mjs`).
 - `extension/errors.js` — классы ошибок загрузки и `describeError`.
-- `extension/storage.js` — `chrome.storage.local`, `isAllowedFeedUrl` (только https://zakupki.gov.ru и поддомены).
+- `extension/storage.js` — `chrome.storage.local`, `isAllowedFeedUrl` (только https://zakupki.gov.ru и поддомены),
+  «Недавние» (`mergeRecent`: лимит на ленту + общий, скрытые) и скрытые закупки (`hiddenIds`).
+- `extension/preview.js` — короткие поля закупки из description для подсказки в popup (чистые функции).
 - `extension/{popup,options}.*` — интерфейс; `_locales/` — строки манифеста.
-- `tests/` — `run.mjs` (парсер, Anubis, допуск адресов), `check-sw.mjs`
+- `tests/` — `run.mjs` (парсер, Anubis, допуск адресов, подсказка, «Недавние» и скрытие), `check-sw.mjs`
   (гард: нет DOM в SW, credentials/redirect, isAllowedFeedUrl до fetch), `cws-deploy.test.mjs`
   (скрипт выкладки против мока Store), `*-live.cjs` (живой портал, нужен доступ из РФ).
 - `scripts/` — сборка иконок/промо/скриншотов, `cws-deploy.sh` (выкладка в Store).

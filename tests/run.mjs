@@ -537,6 +537,153 @@ function fixture(name) {
   assert(E.describeError(new E.ForbiddenUrlError("https://x")).kind === "url", "ForbiddenUrlError — kind url");
 }
 
+// ---- 21. Подсказка при наведении: поля закупки из description (issue #24) --
+{
+  const P = await import(join(here, "..", "extension", "preview.js"));
+  const feed = parseFeed(fixture("real-eis-rss.xml"));
+  const first = P.extractPreview(feed.items[0].description);
+  assert(first && first.customer && first.customer.startsWith("ГОСУДАРСТВЕННОЕ БЮДЖЕТНОЕ УЧРЕЖДЕНИЕ ЗДРАВООХРАНЕНИЯ"),
+    `preview: заказчик из реальной ленты (span подсветки не рвёт слово): ${first && first.customer}`);
+  assert(first && first.customer.endsWith('ЕВГРАФОВА"'), `preview: заказчик обрезан по следующей подписи: ${first && first.customer}`);
+  assert(first && first.price === "506000.00 Российский рубль", `preview: цена с валютой: ${first && first.price}`);
+  assert(first && first.published === "29.07.2026", `preview: дата размещения: ${first && first.published}`);
+  assert(first && first.stage === "Подача заявок", `preview: этап: ${first && first.stage}`);
+  assert(first && !("subject" in first), `preview: «null» в объекте закупки не показываем: ${first && first.subject}`);
+  // У всех записей реальной ленты есть заказчик и цена — граница по подписям
+  // работает не только на первой.
+  const all = feed.items.map((i) => P.extractPreview(i.description));
+  assert(all.every((p) => p && p.customer && p.price && p.stage), "preview: все записи реальной ленты разобраны");
+  assert(all.every((p) => !/Параметры поиска|Искомое слово|Идентификационный код/.test(JSON.stringify(p))),
+    "preview: параметры поиска и ИКЗ в поля не протекают");
+
+  // Склейка без пробелов (<br/> между значением и подписью) и фильтр поиска
+  // «Заказчик:» до «Найденный результат:» не путают поля.
+  const glued = "Параметры поиска: Заказчик: ФИЛЬТР Найденный результат: Наименование объекта закупки: Поставка бумаги" +
+    "Размещение выполняется по: 44-ФЗ Наименование Заказчика: ООО Ромашка Начальная цена контракта: 10.00 Этап размещения: Работа комиссии";
+  const g = P.extractPreview(glued);
+  assert(g && g.customer === "ООО Ромашка", `preview: заказчик не из параметров поиска: ${g && g.customer}`);
+  assert(g && g.price === "10.00", `preview: цена без валюты: ${g && g.price}`);
+  assert(g && g.stage === "Работа комиссии", `preview: этап в конце строки: ${g && g.stage}`);
+  assert(g && g.subject === "Поставка бумагиРазмещение выполняется по: 44-ФЗ",
+    `preview: подпись, приклеенная к кириллице, не считается подписью: ${g && g.subject}`);
+  assert(P.extractPreview("Параметры поиска: Заказчик: ООО Фильтр Искомое слово (словосочетание): охрана") === null,
+    "preview: описание обрезано внутри параметров поиска — фильтр не выдаётся за заказчика");
+  assert(P.extractPreview("") === null && P.extractPreview(null) === null && P.extractPreview("просто текст") === null,
+    "preview: пустое/без подписей → null");
+  const long = P.extractPreview("Наименование Заказчика: " + "А".repeat(500));
+  assert(long && long.customer.length === P.PREVIEW_FIELD_MAX && long.customer.endsWith("…"), "preview: поле режется до лимита");
+
+  // stripHtml: <br/> между значением и подписью даёт пробел — иначе подписи
+  // не нашлись бы.
+  const brFeed = parseFeed(`<?xml version="1.0"?><rss version="2.0"><channel><title>t</title><item><title>x</title><guid>g</guid>` +
+    `<description>&lt;strong&gt;Этап размещения: &lt;/strong&gt;Подача заявок&lt;br/&gt;&lt;strong&gt;Размещено: &lt;/strong&gt;01.12.2026</description></item></channel></rss>`);
+  assert(brFeed.items[0].description === "Этап размещения: Подача заявок Размещено: 01.12.2026",
+    `stripHtml: <br/> → пробел: ${brFeed.items[0].description}`);
+
+  const tip = P.previewTooltip({ title: "Закупка №1", feedTitle: "Лента", preview: { customer: "ООО", price: "1.00" } });
+  assert(tip === "Закупка №1\nЗаказчик: ООО\nНачальная цена: 1.00\nЛента: Лента", `tooltip: ${JSON.stringify(tip)}`);
+  assert(P.previewTooltip({ title: "Старая запись" }) === "Старая запись", "tooltip: запись без preview — только заголовок");
+}
+
+// ---- 22. «Недавние»: лимит по ленте, скрытые записи (issue #24) ------------
+{
+  const S = await import(join(here, "..", "extension", "storage.js"));
+  const mk = (feedId, n, extra = {}) => ({ feedId, id: `${feedId}-${n}`, link: `https://zakupki.gov.ru/${feedId}/${n}`, title: `t${n}`, ...extra });
+
+  // 17 лент по 10 записей (первый запуск): все 17 должны остаться в списке.
+  let recent = [];
+  for (let f = 1; f <= 17; f++) {
+    recent = S.mergeRecent(Array.from({ length: 10 }, (_, i) => mk(`f${f}`, i)), recent, { perFeed: 20, total: 500 });
+  }
+  assert(new Set(recent.map((e) => e.feedId)).size === 17, `17 лент в recent, а не 5–7: ${new Set(recent.map((e) => e.feedId)).size}`);
+  assert(recent.length === 170, `recent = 170: ${recent.length}`);
+
+  // Лимит на ленту: новые вытесняют старые той же ленты, не чужие.
+  const capped = S.mergeRecent(Array.from({ length: 25 }, (_, i) => mk("f1", 100 + i)), recent, { perFeed: 20, total: 500 });
+  const f1 = capped.filter((e) => e.feedId === "f1");
+  assert(f1.length === 20 && f1[0].id === "f1-100" && f1[19].id === "f1-119", `лимит 20 на ленту, свежие впереди: ${f1.length}`);
+  assert(capped.filter((e) => e.feedId === "f2").length === 10, "чужая лента не вытеснена");
+  // Граница: ровно perFeed проходит, perFeed+1 — нет.
+  assert(S.mergeRecent(Array.from({ length: 3 }, (_, i) => mk("x", i)), [], { perFeed: 3 }).length === 3, "perFeed: ровно лимит проходит");
+  assert(S.mergeRecent(Array.from({ length: 4 }, (_, i) => mk("x", i)), [], { perFeed: 3 }).length === 3, "perFeed: сверх лимита режется");
+  // Общий потолок.
+  assert(S.mergeRecent(recent, [], { perFeed: 20, total: 50 }).length === 50, "общий потолок recentLimit");
+  // Дедупликация осталась.
+  assert(S.mergeRecent([mk("a", 1)], [mk("a", 1)], {}).length === 1, "дубль по feedId+id отброшен");
+  assert(S.mergeRecent([mk("a", 1)], [mk("b", 1, { id: "a-1", link: "https://zakupki.gov.ru/a/1" })], {}).length === 2,
+    "та же закупка в другой ленте не дубль");
+
+  // Скрытые не попадают в список.
+  const hiddenOut = S.mergeRecent([mk("a", 1), mk("a", 2)], [], { hidden: ["https://zakupki.gov.ru/a/1"] });
+  assert(hiddenOut.length === 1 && hiddenOut[0].id === "a-2", "скрытая по link не возвращается");
+  const noLink = { feedId: "a", id: "guid-7", title: "x" };
+  assert(S.mergeRecent([noLink], [], { hidden: ["guid-7"] }).length === 0, "скрытая по id (без link) не возвращается");
+  assert(S.hiddenKey(mk("a", 1)) === "https://zakupki.gov.ru/a/1" && S.hiddenKey(noLink) === "guid-7" && S.hiddenKey({ title: "t" }) === "",
+    "hiddenKey: link, иначе id, иначе пусто");
+  assert(S.hiddenKey({ id: "Поставка бумаги", title: "Поставка бумаги" }) === "",
+    "hiddenKey: id = заголовок (нет guid и link) — не ключ, иначе скрылись бы чужие закупки");
+
+  // withoutHidden: фильтр в checkFeed до уведомлений и среза первого запуска.
+  const raw = [mk("a", 1), mk("a", 2), { id: "T", title: "T" }];
+  const vis = S.withoutHidden(raw, ["https://zakupki.gov.ru/a/1", "T"]);
+  assert(vis.length === 2 && vis[0].id === "a-2" && vis[1].id === "T", `withoutHidden: ${vis.map((e) => e.id)}`);
+  assert(S.withoutHidden(raw, []) === raw && S.withoutHidden(raw, undefined) === raw, "withoutHidden: без скрытых — тот же массив");
+
+  // Повторная находка прочитанной записи (после «Сбросить») остаётся прочитанной.
+  const reread = S.mergeRecent([mk("a", 1), mk("a", 2)], [mk("a", 1, { read: true })], {});
+  assert(reread.length === 2 && reread[0].read === true && !reread[1].read, `прочитанность переносится на свежую копию: ${JSON.stringify(reread.map((e) => e.read))}`);
+
+  // addHiddenKeys: FIFO с потолком, пустые ключи пропускаются, повтор освежает.
+  let h = S.addHiddenKeys([], ["k1", "", "k2", "k3"], 3);
+  assert(JSON.stringify(h) === '["k1","k2","k3"]', `addHiddenKeys: ${JSON.stringify(h)}`);
+  h = S.addHiddenKeys(h, ["k1"], 3);
+  assert(JSON.stringify(h) === '["k2","k3","k1"]', `addHiddenKeys: повтор в конец: ${JSON.stringify(h)}`);
+  h = S.addHiddenKeys(h, ["k4"], 3);
+  assert(JSON.stringify(h) === '["k3","k1","k4"]', `addHiddenKeys: потолок вытесняет старейший: ${JSON.stringify(h)}`);
+  assert(S.addHiddenKeys([], Array.from({ length: S.HIDDEN_LIMIT + 5 }, (_, i) => `k${i}`)).length === S.HIDDEN_LIMIT,
+    "addHiddenKeys: потолок по умолчанию HIDDEN_LIMIT");
+
+  // applyHide: убирает запись из всех лент (та же закупка в пересекающемся
+  // поиске), остальное не трогает; ключ запоминается.
+  const list = [mk("a", 1), mk("b", 1, { id: "b-1", link: "https://zakupki.gov.ru/a/1" }), mk("a", 2)];
+  const r1 = S.applyHide(list, ["old"], mk("a", 1));
+  assert(r1.recent.length === 1 && r1.recent[0].id === "a-2", `applyHide убирает закупку во всех лентах: ${r1.recent.map((e) => e.id)}`);
+  assert(JSON.stringify(r1.hiddenIds) === '["old","https://zakupki.gov.ru/a/1"]', `applyHide запоминает ключ: ${JSON.stringify(r1.hiddenIds)}`);
+  // Старая запись без id и link: убирается из списка, ключ не появляется.
+  const legacy = { feedId: "a", title: "t", foundAt: "2026-01-01" };
+  const r2 = S.applyHide([legacy, mk("a", 3)], [], { ...legacy });
+  assert(r2.recent.length === 1 && r2.hiddenIds.length === 0, "applyHide: запись без ключа убрана, hiddenIds пуст");
+
+  // Сквозной сценарий через хранилище: скрыл → следующая проверка (pushRecent
+  // той же записи, например после «Сбросить» ленты) её не возвращает.
+  const store = {};
+  globalThis.chrome = {
+    storage: {
+      local: {
+        async get(keys) {
+          if (keys === null) return structuredClone(store);
+          const ks = Array.isArray(keys) ? keys : [keys];
+          return Object.fromEntries(ks.filter((k) => k in store).map((k) => [k, structuredClone(store[k])]));
+        },
+        async set(obj) { Object.assign(store, structuredClone(obj)); },
+      },
+    },
+  };
+  await S.pushRecent([mk("a", 1), mk("a", 2)]);
+  await S.hideRecent(mk("a", 1));
+  assert(store.recent.length === 1 && store.recent[0].id === "a-2", "hideRecent: запись убрана из хранилища");
+  assert(store.hiddenIds.includes("https://zakupki.gov.ru/a/1"), "hideRecent: ключ сохранён в hiddenIds");
+  await S.pushRecent([mk("a", 1), mk("a", 4)]);
+  assert(store.recent.map((e) => e.id).join(",") === "a-4,a-2", `pushRecent не возвращает скрытую: ${store.recent.map((e) => e.id)}`);
+  await S.clearRecent();
+  assert(store.hiddenIds.length === 1, "«Очистить» не забывает скрытые");
+  // Старый ключ maxRecent в сохранённых настройках больше не режет список до 50.
+  store.settings = { maxRecent: 5 };
+  await S.pushRecent(Array.from({ length: 8 }, (_, i) => mk("z", i)));
+  assert(store.recent.length === 8, `сохранённый maxRecent игнорируется: ${store.recent.length}`);
+  delete globalThis.chrome;
+}
+
 console.log(`\nPassed: ${pass}`);
 console.log(`Failed: ${fail}`);
 if (fail > 0) {

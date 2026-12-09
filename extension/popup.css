@@ -1,8 +1,7 @@
 body {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   margin: 0;
-  width: 360px;
-  max-height: 480px;
+  width: 380px;
   background: #fff;
   color: #222;
 }
@@ -28,7 +27,16 @@ header button {
 header button:hover { background: #f4f4f4; }
 #status { padding: 6px 12px; font-size: 12px; color: #555; }
 #status:empty { display: none; }
-ul { list-style: none; margin: 0; padding: 0; max-height: 360px; overflow-y: auto; }
+ul { list-style: none; margin: 0; padding: 0; }
+/* Прокручивается только общий список. Окно popup Chrome ограничивает
+   высотой 600px, поэтому список держим в 480px, а шапка и подвал остаются
+   на месте. Вложенные списки групп своей прокрутки не имеют: раньше
+   правило "ul" давало max-height и им, и колесо мыши застревало внутри
+   группы (issue #24). */
+#recent { max-height: 480px; overflow-y: auto; overscroll-behavior: contain; }
+/* Во вкладке (кнопка ⤢) — во всю высоту окна, страница прокручивается сама. */
+html.tab body { width: auto; max-width: 960px; margin: 0 auto; }
+html.tab #recent { max-height: none; overflow: visible; }
 li {
   padding: 10px 12px;
   border-bottom: 1px solid #f0f0f0;
@@ -39,7 +47,20 @@ li .title { font-size: 13px; line-height: 1.35; color: #1971c2; }
 /* Непрочитанные записи — жирным; клик снимает выделение */
 li .title.unread { font-weight: 700; }
 .footer-actions { display: flex; gap: 8px; }
-li .meta { font-size: 11px; color: #888; margin-top: 4px; display: flex; justify-content: space-between; }
+li .meta { font-size: 11px; color: #888; margin-top: 4px; display: flex; justify-content: space-between; align-items: center; }
+/* Ручное скрытие закупки: видно при наведении/фокусе, чтобы не шуметь. */
+li .meta button.hide {
+  border: none;
+  background: transparent;
+  color: #888;
+  cursor: pointer;
+  font-size: 11px;
+  padding: 0 2px;
+  opacity: 0;
+}
+li:hover .meta button.hide, li .meta button.hide:focus-visible { opacity: 1; }
+li .meta button.hide:hover { color: #c92a2a; text-decoration: underline; }
+@media (hover: none) { li .meta button.hide { opacity: 1; } }
 li.empty { color: #888; cursor: default; text-align: center; padding: 24px 12px; font-size: 13px; }
 li.empty:hover { background: transparent; }
 
