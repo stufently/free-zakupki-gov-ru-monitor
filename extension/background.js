@@ -13,6 +13,7 @@ import {
   resetAllFeeds,
   markRecentRead,
   markAllRecentRead,
+  markFeedRecentRead,
   clearRecent,
   hideRecent,
   withoutHidden,
@@ -91,6 +92,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   if (msg && msg.type === "markAllRead") {
     runSerialized(markAllRecentRead)
+      .then(() => updateBadge())
+      .then(() => sendResponse({ ok: true }))
+      .catch((e) => sendResponse({ ok: false, error: String(e) }));
+    return true; // async
+  }
+  // Клик по счётчику непрочитанных в шапке группы: отметить прочитанными
+  // все записи этой ленты. Та же очередь — recent пишут и проверки.
+  if (msg && msg.type === "markFeedRead") {
+    runSerialized(() => markFeedRecentRead(msg.feedId))
       .then(() => updateBadge())
       .then(() => sendResponse({ ok: true }))
       .catch((e) => sendResponse({ ok: false, error: String(e) }));

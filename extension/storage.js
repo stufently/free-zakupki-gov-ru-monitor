@@ -31,6 +31,10 @@ const DEFAULTS = {
     recentLimit: 500,
     notifyMaxAtOnce: 3,
     seenLimit: 5000,
+    // Кнопка «Скрыть» при наведении на запись в popup. Некоторым она не
+    // нужна (случайные клики, визуальный шум) — отключается в настройках.
+    // Отключение только прячет кнопку: уже скрытые записи остаются скрытыми.
+    showHideButton: true,
   },
 };
 
@@ -292,6 +296,18 @@ export async function markRecentRead(item) {
 export async function markAllRecentRead() {
   const cur = await getState();
   const recent = cur.recent.map((e) => ({ ...e, read: true }));
+  await chrome.storage.local.set({ recent });
+}
+
+// Отмечает прочитанными все записи одной ленты (клик по счётчику непрочитанных
+// в шапке группы). Вызывать через сообщение "markFeedRead" в background.js —
+// сериализуется с pushRecent и остальными записями в recent.
+export async function markFeedRecentRead(feedId) {
+  if (!feedId) return;
+  const cur = await getState();
+  const recent = cur.recent.map((e) =>
+    e.feedId === feedId && !e.read ? { ...e, read: true } : e
+  );
   await chrome.storage.local.set({ recent });
 }
 

@@ -110,6 +110,23 @@ li.group > details[open] > .group-header::before { transform: none; }
   margin-left: 8px;
   flex-shrink: 0;
 }
+/* Счётчик непрочитанных — кликабельная кнопка (button): отмечает все записи
+   ленты прочитанными. Как action-кнопка, а не просто цифра. */
+button.group-count {
+  border: none;
+  background: #1971c2;
+  color: #fff;
+  border-radius: 8px;
+  padding: 1px 7px;
+  cursor: pointer;
+  font-family: inherit;
+}
+button.group-count:hover { background: #1864ab; }
+button.group-count:focus-visible {
+  outline: 2px solid #1971c2;
+  outline-offset: 1px;
+}
+button.group-count[hidden] { display: none; }
 .group-items { list-style: none; margin: 0; padding: 0; }
 .group-items li { padding: 8px 12px 8px 24px; }
 footer {
