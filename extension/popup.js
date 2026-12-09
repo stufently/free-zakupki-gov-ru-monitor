@@ -16,7 +16,7 @@ document.addEventListener("DOMContentLoaded", () => scheduleRender());
 // в popup должны сразу отражаться и в нём.
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
-  if ("recent" in changes || "feeds" in changes || "status" in changes) scheduleRender();
+  if ("recent" in changes || "feeds" in changes || "status" in changes || "settings" in changes) scheduleRender();
 });
 
 // render() асинхронный и очищает список перед заполнением: два параллельных
@@ -91,7 +91,13 @@ async function render() {
     Array.from(list.querySelectorAll("li.group > details[open]")).map((d) => d.dataset.feedId)
   );
   const scrollTop = list.scrollTop;
+  // Считаем непрочитанные: от них зависят раскрытие групп по умолчанию
+  // и видимость кнопки «Отметить всё прочитанным».
+  let totalUnread = 0;
   const state = await getState();
+  for (const item of state.recent) {
+    if (!item.read) totalUnread++;
+  }
   list.innerHTML = "";
 
   if (state.feeds.length === 0) {
@@ -100,6 +106,7 @@ async function render() {
     li.textContent = "Нет настроенных лент. Откройте настройки и добавьте RSS-ссылку с zakupki.gov.ru.";
     list.appendChild(li);
     $("#count").textContent = "";
+    $("#read-all").hidden = true;
     return;
   }
 
@@ -141,17 +148,20 @@ async function render() {
       groups.get(key).push(item);
     }
 
-    let first = true;
+    let openedDefault = false;
     for (const [feedId, items] of groups) {
+      const unread = items.filter((i) => !i.read).length;
+
       // details/summary вместо div + JS-тогглер: сворачивание работает
       // и с клавиатуры (Tab + Enter/Space) без единой строки JS.
       const details = document.createElement("details");
       details.dataset.feedId = feedId;
-      // Первую (самую свежую) группу раскрываем сразу — иначе список до
-      // первого клика выглядит пустым. Остальные свёрнуты: старые записи
-      // не мешают видеть свежие. При перерисовке — как было у пользователя.
-      details.open = hadGroups ? openGroups.has(feedId) : first;
-      first = false;
+      // При первичной отрисовке раскрываем ПЕРВУЮ группу с непрочитанными:
+      // непрочитанное — то, ради чего открывают список. Если непрочитанных
+      // нет нигде, все группы свёрнуты — разворачивать прочитанное незачем.
+      // При перерисовке — как было у пользователя (сохранённый набор open).
+      details.open = hadGroups ? openGroups.has(feedId) : !openedDefault && unread > 0;
+      if (details.open) openedDefault = true;
 
       // Метка группы — актуальное название ленты из настроек; для записей
       // от удалённой/переименованной ленты — сохранённое в записи.
@@ -160,9 +170,29 @@ async function render() {
 
       const header = document.createElement("summary");
       header.className = "group-header";
-      header.innerHTML = `<span class="group-title"></span><span class="group-count"></span>`;
+      // Счётчик — число НЕПРОЧИТАННЫХ записей; клик по нему отмечает
+      // прочитанными все записи ленты. Это button: клик не должен
+      // сворачивать/разворачивать группу (preventDefault) и должен быть
+      // доступен с клавиатуры.
+      header.innerHTML = `<span class="group-title"></span><button type="button" class="group-count" title="Отметить все записи ленты прочитанными"></button>`;
       header.querySelector(".group-title").textContent = label;
-      header.querySelector(".group-count").textContent = items.length;
+      const countBtn = header.querySelector(".group-count");
+      if (unread > 0) {
+        countBtn.textContent = unread;
+      } else {
+        countBtn.hidden = true;
+      }
+      countBtn.addEventListener("click", async (event) => {
+        // Клик по счётчику — не клик по summary: не переключаем свёрнутость.
+        event.preventDefault();
+        event.stopPropagation();
+        const res = await chrome.runtime.sendMessage({ type: "markFeedRead", feedId });
+        if (!res || !res.ok) {
+          setStatus("Ошибка: " + (res?.error || "неизвестно"));
+          return;
+        }
+        await scheduleRender();
+      });
 
       const sublist = document.createElement("ul");
       sublist.className = "group-items";
@@ -171,17 +201,20 @@ async function render() {
         const li = document.createElement("li");
         li.innerHTML = `
           <div class="title"></div>
-          <div class="meta"><span class="date"></span><button type="button" class="hide" title="Скрыть закупку: убрать из списка, при следующих проверках она не вернётся">Скрыть</button></div>
+          <div class="meta"><span class="date"></span>${state.settings.showHideButton === false ? "" : `<button type="button" class="hide" title="Скрыть закупку: убрать из списка, при следующих проверках она не вернётся">Скрыть</button>`}</div>
         `;
         const title = li.querySelector(".title");
         title.textContent = item.title;
         // Подсказка при наведении: объект, заказчик, цена, этап — из уже
         // сохранённых полей записи, без запросов к порталу.
         li.title = previewTooltip(item);
-        li.querySelector(".hide").addEventListener("click", (event) => {
-          event.stopPropagation();
-          hideItem(item);
-        });
+        const hideBtn = li.querySelector(".hide");
+        if (hideBtn) {
+          hideBtn.addEventListener("click", (event) => {
+            event.stopPropagation();
+            hideItem(item);
+          });
+        }
         // Непрочитанные — жирным: новая запись сразу выделяется в списке.
         if (!item.read) title.classList.add("unread");
         li.querySelector(".date").textContent = formatDate(item.pubDate || item.foundAt);
@@ -211,6 +244,9 @@ async function render() {
   }
 
   $("#count").textContent = `Лент: ${state.feeds.length}, в списке: ${state.recent.length}`;
+  // «Отметить всё прочитанным» имеет смысл только при непрочитанных:
+  // без них кнопку прячем (снимаем и с навигации табом).
+  $("#read-all").hidden = totalUnread === 0;
   list.scrollTop = scrollTop;
 }
 

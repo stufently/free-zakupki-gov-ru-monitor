@@ -9,6 +9,8 @@ async function init() {
   const state = await getState();
 
   $("#interval").value = String(state.settings.intervalMinutes);
+  // Кнопка «Скрыть» в popup — тумблер из настроек (по умолчанию включена).
+  $("#show-hide").checked = state.settings.showHideButton !== false;
 
   $$(".preset").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -175,7 +177,7 @@ async function save() {
       setStatus("Ошибка: " + (res?.error || "неизвестно"));
       return false;
     }
-    await setSettings({ intervalMinutes });
+    await setSettings({ intervalMinutes, showHideButton: $("#show-hide").checked });
     await chrome.runtime.sendMessage({ type: "reschedule" });
     // Ленту могли выключить или удалить — badge с ошибкой должен это учесть.
     await chrome.runtime.sendMessage({ type: "refreshBadge" });
