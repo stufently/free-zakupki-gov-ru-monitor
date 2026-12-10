@@ -686,14 +686,15 @@ function fixture(name) {
   // пользователь видел непрочитанными в момент клика. Сценарий: в recent
   // лежат A и B, затем фоновая проверка (pushRecent) добавила C, и только
   // потом пакет отметок дошёл до исполнения. C должен остаться непрочитанным.
+  // (Фид «m»: у записей фида «a» часть link'ов уже скрыта выше по сценарию.)
   await S.clearRecent();
-  await S.pushRecent([mk("a", 1), mk("a", 2)]);
-  await S.pushRecent([mk("a", 3)]);
-  await S.markRecentReadBatch([mk("a", 1), mk("a", 2)]);
+  await S.pushRecent([mk("m", 1), mk("m", 2)]);
+  await S.pushRecent([mk("m", 3)]);
+  await S.markRecentReadBatch([mk("m", 1), mk("m", 2)]);
   const byId = Object.fromEntries(store.recent.map((e) => [e.id, e]));
-  assert(byId["a-1"].read === true && byId["a-2"].read === true,
+  assert(byId["m-1"].read === true && byId["m-2"].read === true,
     "markRecentReadBatch: переданные записи прочитаны");
-  assert(byId["a-3"].read !== true,
+  assert(byId["m-3"].read !== true,
     "markRecentReadBatch: добавленная после клика запись осталась непрочитанной");
   // Пустой или не-массив items ничего не меняет.
   await S.clearRecent();
