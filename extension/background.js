@@ -12,8 +12,7 @@ import {
   resetFeed,
   resetAllFeeds,
   markRecentRead,
-  markAllRecentRead,
-  markFeedRecentRead,
+  markRecentReadBatch,
   clearRecent,
   hideRecent,
   withoutHidden,
@@ -90,17 +89,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       .catch((e) => sendResponse({ ok: false, error: String(e) }));
     return true; // async
   }
-  if (msg && msg.type === "markAllRead") {
-    runSerialized(markAllRecentRead)
-      .then(() => updateBadge())
-      .then(() => sendResponse({ ok: true }))
-      .catch((e) => sendResponse({ ok: false, error: String(e) }));
-    return true; // async
-  }
-  // Клик по счётчику непрочитанных в шапке группы: отметить прочитанными
-  // все записи этой ленты. Та же очередь — recent пишут и проверки.
-  if (msg && msg.type === "markFeedRead") {
-    runSerialized(() => markFeedRecentRead(msg.feedId))
+  // Массовая отметка прочитанными (кнопка «Отметить всё прочитанным» и
+  // счётчик группы): popup передаёт список записей, видимых непрочитанными
+  // в момент клика. Отмечаем только их — записи, добавленные проверкой
+  // пока операция ждала в очереди, останутся непрочитанными.
+  if (msg && msg.type === "markReadBatch") {
+    runSerialized(() => markRecentReadBatch(msg.items))
       .then(() => updateBadge())
       .then(() => sendResponse({ ok: true }))
       .catch((e) => sendResponse({ ok: false, error: String(e) }));

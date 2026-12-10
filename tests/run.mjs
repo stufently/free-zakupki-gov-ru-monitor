@@ -681,6 +681,35 @@ function fixture(name) {
   store.settings = { maxRecent: 5 };
   await S.pushRecent(Array.from({ length: 8 }, (_, i) => mk("z", i)));
   assert(store.recent.length === 8, `сохранённый maxRecent игнорируется: ${store.recent.length}`);
+
+  // markRecentReadBatch: помечаются только ПЕРЕДАННЫЕ записи — те, что
+  // пользователь видел непрочитанными в момент клика. Сценарий: в recent
+  // лежат A и B, затем фоновая проверка (pushRecent) добавила C, и только
+  // потом пакет отметок дошёл до исполнения. C должен остаться непрочитанным.
+  // (Фид «m»: у записей фида «a» часть link'ов уже скрыта выше по сценарию.)
+  await S.clearRecent();
+  await S.pushRecent([mk("m", 1), mk("m", 2)]);
+  await S.pushRecent([mk("m", 3)]);
+  await S.markRecentReadBatch([mk("m", 1), mk("m", 2)]);
+  const byId = Object.fromEntries(store.recent.map((e) => [e.id, e]));
+  assert(byId["m-1"].read === true && byId["m-2"].read === true,
+    "markRecentReadBatch: переданные записи прочитаны");
+  assert(byId["m-3"].read !== true,
+    "markRecentReadBatch: добавленная после клика запись осталась непрочитанной");
+  // Пустой или не-массив items ничего не меняет.
+  await S.clearRecent();
+  await S.pushRecent([mk("b", 1)]);
+  await S.markRecentReadBatch([]);
+  await S.markRecentReadBatch(undefined);
+  await S.markRecentReadBatch("не массив");
+  assert(store.recent.length === 1 && store.recent[0].read !== true,
+    "markRecentReadBatch: пустой/не-массив items — без изменений");
+  // Старая запись без id сопоставляется по link.
+  await S.clearRecent();
+  await S.pushRecent([{ feedId: "l", link: "https://zakupki.gov.ru/l/1", title: "старая" }]);
+  await S.markRecentReadBatch([{ feedId: "l", link: "https://zakupki.gov.ru/l/1", title: "другой заголовок" }]);
+  assert(store.recent.length === 1 && store.recent[0].read === true,
+    "markRecentReadBatch: запись без id сопоставляется по link");
   delete globalThis.chrome;
 }
 
