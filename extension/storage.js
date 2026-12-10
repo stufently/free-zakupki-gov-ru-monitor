@@ -293,21 +293,21 @@ export async function markRecentRead(item) {
   await chrome.storage.local.set({ recent });
 }
 
-export async function markAllRecentRead() {
+// Отмечает прочитанными КОНКРЕТНЫЙ список записей — те, что пользователь видел
+// непрочитанными в момент клика (popup передаёт их при каждом массовом действии:
+// «Отметить всё прочитанным» и клик по счётчику группы). Записи, добавленные
+// фоновой проверкой после клика, но до выполнения операции в очереди,
+// ни с одним переданным ключом не совпадут и останутся непрочитанными —
+// пользователь их не пропустит.
+// Вызывать через сообщение "markReadBatch" в background.js — сериализуется
+// с pushRecent и остальными записями в recent.
+export async function markRecentReadBatch(items) {
+  if (!Array.isArray(items) || items.length === 0) return;
   const cur = await getState();
-  const recent = cur.recent.map((e) => ({ ...e, read: true }));
-  await chrome.storage.local.set({ recent });
-}
-
-// Отмечает прочитанными все записи одной ленты (клик по счётчику непрочитанных
-// в шапке группы). Вызывать через сообщение "markFeedRead" в background.js —
-// сериализуется с pushRecent и остальными записями в recent.
-export async function markFeedRecentRead(feedId) {
-  if (!feedId) return;
-  const cur = await getState();
-  const recent = cur.recent.map((e) =>
-    e.feedId === feedId && !e.read ? { ...e, read: true } : e
-  );
+  const recent = cur.recent.map((e) => {
+    if (e.read) return e;
+    return items.some((it) => sameRecentEntry(e, it)) ? { ...e, read: true } : e;
+  });
   await chrome.storage.local.set({ recent });
 }
 

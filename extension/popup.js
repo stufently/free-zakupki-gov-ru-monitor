@@ -73,8 +73,11 @@ $("#clear").addEventListener("click", async () => {
 
 $("#read-all").addEventListener("click", async () => {
   // Через service worker: recent пишут и фоновые проверки, запись должна
-  // сериализоваться с ними.
-  const res = await chrome.runtime.sendMessage({ type: "markAllRead" });
+  // сериализоваться с ними. Передаём именно те записи, что видны
+  // непрочитанными сейчас: добавленные проверкой, пока операция ждёт
+  // в очереди, останутся непрочитанными (markRecentReadBatch).
+  const unread = (await getState()).recent.filter((i) => !i.read);
+  const res = await chrome.runtime.sendMessage({ type: "markReadBatch", items: unread });
   if (!res || !res.ok) {
     setStatus("Ошибка: " + (res?.error || "неизвестно"));
     return;
@@ -84,6 +87,27 @@ $("#read-all").addEventListener("click", async () => {
 
 // Перерисовка сохраняет раскрытые группы и прокрутку: иначе скрытие записи
 // в середине длинного списка сворачивало бы всё и уводило наверх.
+// Восстанавливаем и клавиатурный фокус: list.innerHTML = "" сбрасывает его
+// на body, и следующий Tab начинал бы обход с начала.
+let focusFeedId = null;
+function rememberGroupFocus() {
+  const list = $("#recent");
+  const active = document.activeElement;
+  focusFeedId = null;
+  if (active && list.contains(active)) {
+    const d = active.closest("details[data-feed-id]");
+    if (d) focusFeedId = d.dataset.feedId;
+  }
+}
+
+function restoreGroupFocus() {
+  if (!focusFeedId) return;
+  const el = $("#recent").querySelector(
+    `details[data-feed-id="${CSS.escape(focusFeedId)}"] > summary`
+  );
+  if (el) el.focus();
+}
+
 async function render() {
   const list = $("#recent");
   const hadGroups = list.querySelector("li.group") !== null;
@@ -91,6 +115,7 @@ async function render() {
     Array.from(list.querySelectorAll("li.group > details[open]")).map((d) => d.dataset.feedId)
   );
   const scrollTop = list.scrollTop;
+  rememberGroupFocus();
   // Считаем непрочитанные: от них зависят раскрытие групп по умолчанию
   // и видимость кнопки «Отметить всё прочитанным».
   let totalUnread = 0;
@@ -106,7 +131,10 @@ async function render() {
     li.textContent = "Нет настроенных лент. Откройте настройки и добавьте RSS-ссылку с zakupki.gov.ru.";
     list.appendChild(li);
     $("#count").textContent = "";
-    $("#read-all").hidden = true;
+    // Лент нет, но в recent могли остаться непрочитанные записи удалённых
+    // лент (badge их ещё считает) — кнопка должна их пометить.
+    $("#read-all").hidden = totalUnread === 0;
+    restoreGroupFocus();
     return;
   }
 
@@ -186,7 +214,11 @@ async function render() {
         // Клик по счётчику — не клик по summary: не переключаем свёрнутость.
         event.preventDefault();
         event.stopPropagation();
-        const res = await chrome.runtime.sendMessage({ type: "markFeedRead", feedId });
+        // Отмечаем только записи, видимые непрочитанными в момент клика:
+        // добавленные фоновой проверкой, пока операция ждёт в очереди,
+        // останутся непрочитанными (markRecentReadBatch).
+        const unread = items.filter((i) => !i.read);
+        const res = await chrome.runtime.sendMessage({ type: "markReadBatch", items: unread });
         if (!res || !res.ok) {
           setStatus("Ошибка: " + (res?.error || "неизвестно"));
           return;
@@ -247,6 +279,7 @@ async function render() {
   // «Отметить всё прочитанным» имеет смысл только при непрочитанных:
   // без них кнопку прячем (снимаем и с навигации табом).
   $("#read-all").hidden = totalUnread === 0;
+  restoreGroupFocus();
   list.scrollTop = scrollTop;
 }
 
