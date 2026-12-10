@@ -71,13 +71,16 @@ $("#clear").addEventListener("click", async () => {
   await scheduleRender();
 });
 
+// Снимок непрочитанных записей последней отрисовки. «Отметить всё прочитанным»
+// отправляет именно его, а не свежий getState(): pushRecent мог добавить новые
+// закупки, пока перерисовка после storage.onChanged ещё не закончилась, —
+// их пользователь ещё не видел, помечать нельзя.
+let renderedUnread = [];
+
 $("#read-all").addEventListener("click", async () => {
   // Через service worker: recent пишут и фоновые проверки, запись должна
-  // сериализоваться с ними. Передаём именно те записи, что видны
-  // непрочитанными сейчас: добавленные проверкой, пока операция ждёт
-  // в очереди, останутся непрочитанными (markRecentReadBatch).
-  const unread = (await getState()).recent.filter((i) => !i.read);
-  const res = await chrome.runtime.sendMessage({ type: "markReadBatch", items: unread });
+  // сериализоваться с ними.
+  const res = await chrome.runtime.sendMessage({ type: "markReadBatch", items: renderedUnread });
   if (!res || !res.ok) {
     setStatus("Ошибка: " + (res?.error || "неизвестно"));
     return;
@@ -105,7 +108,11 @@ function restoreGroupFocus() {
   const el = $("#recent").querySelector(
     `details[data-feed-id="${CSS.escape(focusFeedId)}"] > summary`
   );
-  if (el) el.focus();
+  // preventScroll: focus() по умолчанию прокручивает элемент в поле зрения.
+  // Во вкладке (?tab) прокручивается окно (у #recent overflow: visible), и
+  // возврат фокуса на summary группы уводил бы пользователя от скрытой
+  // записи в глубине длинной раскрытой группы.
+  if (el) el.focus({ preventScroll: true });
 }
 
 async function render() {
@@ -115,14 +122,21 @@ async function render() {
     Array.from(list.querySelectorAll("li.group > details[open]")).map((d) => d.dataset.feedId)
   );
   const scrollTop = list.scrollTop;
-  rememberGroupFocus();
   // Считаем непрочитанные: от них зависят раскрытие групп по умолчанию
-  // и видимость кнопки «Отметить всё прочитанным».
+  // и видимость кнопки «Отметить всё прочитанным». Снимок запоминаем —
+  // кнопка помечает только отрисованное, а не свежий getState().
   let totalUnread = 0;
   const state = await getState();
+  renderedUnread = [];
   for (const item of state.recent) {
-    if (!item.read) totalUnread++;
+    if (!item.read) {
+      totalUnread++;
+      renderedUnread.push(item);
+    }
   }
+  // Фокус запоминаем ПОСЛЕ await: если за время чтения состояния
+  // пользователь ушёл Tab'ом в другую группу, вернуть нужно в новую.
+  rememberGroupFocus();
   list.innerHTML = "";
 
   if (state.feeds.length === 0) {
