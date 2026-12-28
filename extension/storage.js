@@ -240,6 +240,7 @@ export function mergeRecent(entries, current, { perFeed = 20, total = 500, hidde
   }
   const seen = new Set();
   const counts = new Map();
+  const unreadCounts = new Map();
   const kept = [];
   const overflow = [];
   let order = 0;
@@ -253,8 +254,10 @@ export function mergeRecent(entries, current, { perFeed = 20, total = 500, hidde
       if (!entry.read && readKeys.has(key)) entry = { ...entry, read: true };
     }
     const feedCount = counts.get(entry.feedId) || 0;
-    if (feedCount >= perFeedCap && (entry.read || feedCount >= UNREAD_PER_FEED)) continue;
+    const unread = unreadCounts.get(entry.feedId) || 0;
+    if (feedCount >= perFeedCap && (entry.read || unread >= UNREAD_PER_FEED)) continue;
     counts.set(entry.feedId, feedCount + 1);
+    if (!entry.read) unreadCounts.set(entry.feedId, unread + 1);
     (feedCount < perFeedCap ? kept : overflow).push({ entry, order: order++ });
   }
   return [...kept, ...overflow]

@@ -612,6 +612,9 @@ function fixture(name) {
   assert(after.filter((e) => e.feedId === "f1").length === 100, "непрочитанных до 100 с ленты");
   assert(after[0].id === "f1-1000" && after[99].id === "f1-1099", "порядок: свежие впереди");
   assert(S.mergeRecent([mk("f1", 1)], after, {}).filter((e) => e.feedId === "f1").length === 100, "следующая проверка их не срезает");
+  const partRead = after.map((e, i) => (i < 10 ? { ...e, read: true } : e));
+  assert(S.mergeRecent(Array.from({ length: 10 }, (_, i) => mk("f1", 2000 + i)), partRead, {}).filter((e) => e.feedId === "f1" && !e.read).length === 100,
+    "прочитанные не занимают места непрочитанных");
   const tight = S.mergeRecent(backlog, recent, { perFeed: 20, total: 180 });
   assert(tight.length === 180 && new Set(tight.map((e) => e.feedId)).size === 17, "при тесном total остаются все 17 лент");
   // Общий потолок.
