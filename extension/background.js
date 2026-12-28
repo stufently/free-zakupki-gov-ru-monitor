@@ -341,7 +341,8 @@ async function checkFeed(feed, state, key) {
   // Это важно: пустой фид на первой проверке тоже инициализирует ленту.
   const wasInitialized = !!state.initialized[key];
   const seen = new Set(state.seenIds[key] || []);
-  const fresh = parsed.items.filter((it) => it.id && !seen.has(it.id));
+  // seen пополняем на ходу: одна закупка дважды в ответе — одно уведомление.
+  const fresh = parsed.items.filter((it) => it.id && !seen.has(it.id) && seen.add(it.id));
 
   await setFeedStatus(key, { lastItemCount: parsed.items.length });
 

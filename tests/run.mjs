@@ -599,13 +599,21 @@ function fixture(name) {
   assert(recent.length === 170, `recent = 170: ${recent.length}`);
 
   // Лимит на ленту: новые вытесняют старые той же ленты, не чужие.
-  const capped = S.mergeRecent(Array.from({ length: 25 }, (_, i) => mk("f1", 100 + i)), recent, { perFeed: 20, total: 500 });
+  const capped = S.mergeRecent(Array.from({ length: 25 }, (_, i) => mk("f1", 100 + i, { read: true })), recent.map((e) => ({ ...e, read: true })), { perFeed: 20, total: 500 });
   const f1 = capped.filter((e) => e.feedId === "f1");
   assert(f1.length === 20 && f1[0].id === "f1-100" && f1[19].id === "f1-119", `лимит 20 на ленту, свежие впереди: ${f1.length}`);
   assert(capped.filter((e) => e.feedId === "f2").length === 10, "чужая лента не вытеснена");
   // Граница: ровно perFeed проходит, perFeed+1 — нет.
   assert(S.mergeRecent(Array.from({ length: 3 }, (_, i) => mk("x", i)), [], { perFeed: 3 }).length === 3, "perFeed: ровно лимит проходит");
-  assert(S.mergeRecent(Array.from({ length: 4 }, (_, i) => mk("x", i)), [], { perFeed: 3 }).length === 3, "perFeed: сверх лимита режется");
+  assert(S.mergeRecent(Array.from({ length: 4 }, (_, i) => mk("x", i, { read: true })), [], { perFeed: 3 }).length === 3, "perFeed: прочитанные сверх лимита режутся");
+  // Непрочитанные сверх лимита не теряются, но чужие ленты не вытесняют.
+  const backlog = Array.from({ length: 130 }, (_, i) => mk("f1", 1000 + i));
+  const after = S.mergeRecent(backlog, recent, { perFeed: 20, total: 500 });
+  assert(after.filter((e) => e.feedId === "f1").length === 100, "непрочитанных до 100 с ленты");
+  assert(after[0].id === "f1-1000" && after[99].id === "f1-1099", "порядок: свежие впереди");
+  assert(S.mergeRecent([mk("f1", 1)], after, {}).filter((e) => e.feedId === "f1").length === 100, "следующая проверка их не срезает");
+  const tight = S.mergeRecent(backlog, recent, { perFeed: 20, total: 180 });
+  assert(tight.length === 180 && new Set(tight.map((e) => e.feedId)).size === 17, "при тесном total остаются все 17 лент");
   // Общий потолок.
   assert(S.mergeRecent(recent, [], { perFeed: 20, total: 50 }).length === 50, "общий потолок recentLimit");
   // Дедупликация осталась.
@@ -681,6 +689,13 @@ function fixture(name) {
   store.settings = { maxRecent: 5 };
   await S.pushRecent(Array.from({ length: 8 }, (_, i) => mk("z", i)));
   assert(store.recent.length === 8, `сохранённый maxRecent игнорируется: ${store.recent.length}`);
+
+  // Один адрес двумя строками: включённая вторая не должна теряться молча.
+  const rss = "https://zakupki.gov.ru/rss?a=1";
+  await S.setFeeds([{ id: "1", url: rss, enabled: false }, { id: "2", url: rss + "#x", enabled: true }]);
+  assert(store.feeds.length === 1 && store.feeds[0].enabled === true, "дубль адреса: лента остаётся включённой");
+  await S.setFeeds([{ id: "1", url: rss, enabled: false }, { id: "2", url: rss, enabled: false }]);
+  assert(store.feeds.length === 1 && store.feeds[0].enabled === false, "дубль адреса: выключенные не включаются");
 
   // markRecentReadBatch: помечаются только ПЕРЕДАННЫЕ записи — те, что
   // пользователь видел непрочитанными в момент клика. Сценарий: в recent
