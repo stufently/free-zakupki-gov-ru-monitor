@@ -106,14 +106,21 @@ export async function setFeedStatus(urlKey, patch) {
 
 export async function setFeeds(feeds) {
   // Дедуплицируем feeds по canonical URL (feedKey): если две UI-записи нормализуются
-  // к одному URL — оставляем первую, чтобы не насчитать дубли уведомлений.
-  const seenKeys = new Set();
+  // к одному URL — оставляем первую, чтобы не насчитать дубли уведомлений. Включена
+  // хоть одна — включаем и её: иначе лента молча не проверялась бы.
+  const byKey = new Map();
   const deduped = [];
   for (const f of feeds) {
     const k = feedKey(f);
     if (!k) continue;
-    if (seenKeys.has(k)) continue;
-    seenKeys.add(k);
+    const first = byKey.get(k);
+    if (first !== undefined) {
+      if (deduped[first].enabled === false && f.enabled !== false) {
+        deduped[first] = { ...deduped[first], enabled: true };
+      }
+      continue;
+    }
+    byKey.set(k, deduped.length);
     deduped.push(f);
   }
   // Подчищаем seenIds + initialized + status от ключей, которых больше нет среди лент.
@@ -206,6 +213,11 @@ export function addHiddenKeys(hidden, keys, limit = HIDDEN_LIMIT) {
 //   - дедупликация по feedId + (id || link);
 //   - скрытые пользователем записи не попадают в список;
 //   - не больше perFeed записей с одной ленты и total всего.
+//   - непрочитанные сверх perFeed (сводка после выходных) остаются, пока есть место
+//     в total, но не больше UNREAD_PER_FEED с ленты: они уже помечены виденными,
+//     и выброшенная закупка не вернулась бы никогда. Чужие ленты они не вытесняют.
+export const UNREAD_PER_FEED = 100;
+
 export function mergeRecent(entries, current, { perFeed = 20, total = 500, hidden = [] } = {}) {
   const hiddenSet = hidden instanceof Set ? hidden : new Set(hidden);
   const perFeedCap = Math.max(1, Number(perFeed) || 20);
@@ -228,7 +240,10 @@ export function mergeRecent(entries, current, { perFeed = 20, total = 500, hidde
   }
   const seen = new Set();
   const counts = new Map();
-  const recent = [];
+  const unreadCounts = new Map();
+  const kept = [];
+  const overflow = [];
+  let order = 0;
   for (let entry of [...entries, ...current]) {
     const hk = hiddenKey(entry);
     if (hk && hiddenSet.has(hk)) continue;
@@ -239,12 +254,16 @@ export function mergeRecent(entries, current, { perFeed = 20, total = 500, hidde
       if (!entry.read && readKeys.has(key)) entry = { ...entry, read: true };
     }
     const feedCount = counts.get(entry.feedId) || 0;
-    if (feedCount >= perFeedCap) continue;
+    const unread = unreadCounts.get(entry.feedId) || 0;
+    if (feedCount >= perFeedCap && (entry.read || unread >= UNREAD_PER_FEED)) continue;
     counts.set(entry.feedId, feedCount + 1);
-    recent.push(entry);
-    if (recent.length >= totalCap) break;
+    if (!entry.read) unreadCounts.set(entry.feedId, unread + 1);
+    (feedCount < perFeedCap ? kept : overflow).push({ entry, order: order++ });
   }
-  return recent;
+  return [...kept, ...overflow]
+    .slice(0, totalCap)
+    .sort((a, b) => a.order - b.order)
+    .map((x) => x.entry);
 }
 
 export async function pushRecent(entries) {
