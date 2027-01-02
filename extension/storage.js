@@ -5,8 +5,9 @@
 //                          (не feed.id!), чтобы при правке URL автоматически считать
 //                          ленту новой и не спамить старыми guid'ами.
 //   recent[]             — последние найденные записи (для popup)
-//   droppedUnread        — сколько непрочитанных не поместилось в recent с тех пор,
-//                          как пользователь закрыл предупреждение об этом
+//   droppedTotal         — сколько непрочитанных за всё время не поместилось в recent
+//   droppedDismissed     — про сколько из них пользователь уже знает (нажал
+//                          «Понятно» или «Очистить»); разница — предупреждение
 //   hiddenIds[]          — ключи записей, скрытых пользователем в popup
 //                          (link || id), чтобы они не возвращались
 //   status{urlKey: {..}} — диагностика последней проверки каждой ленты
@@ -17,7 +18,8 @@ const DEFAULTS = {
   seenIds: {},
   initialized: {}, // {urlKey: true} — флаг "первый запуск завершён"
   recent: [],
-  droppedUnread: 0,
+  droppedTotal: 0,
+  droppedDismissed: 0,
   hiddenIds: [],
   // {urlKey: {lastAttemptAt, lastSuccessAt, lastItemCount, lastError:{kind,message,at}}}
   // Без этого фоновые сбои были невидимы: пользователь видел «новых нет»
@@ -86,12 +88,16 @@ export function isAllowedFeedUrl(url) {
 
 export async function getState() {
   const all = await chrome.storage.local.get(null);
+  const droppedTotal = all.droppedTotal || DEFAULTS.droppedTotal;
+  const droppedDismissed = all.droppedDismissed || DEFAULTS.droppedDismissed;
   return {
     feeds: all.feeds || DEFAULTS.feeds,
     seenIds: all.seenIds || DEFAULTS.seenIds,
     initialized: all.initialized || DEFAULTS.initialized,
     recent: all.recent || DEFAULTS.recent,
-    droppedUnread: all.droppedUnread || DEFAULTS.droppedUnread,
+    droppedTotal,
+    droppedDismissed,
+    droppedUnread: droppedTotal - droppedDismissed,
     hiddenIds: all.hiddenIds || DEFAULTS.hiddenIds,
     status: all.status || DEFAULTS.status,
     settings: { ...DEFAULTS.settings, ...(all.settings || {}) },
@@ -161,18 +167,15 @@ export async function markInitialized(urlKey) {
   await chrome.storage.local.set({ initialized: init });
 }
 
-export async function markSeen(urlKey, ids, limit) {
-  if (!urlKey) return;
-  const all = await chrome.storage.local.get("seenIds");
-  const seen = all.seenIds || {};
+// Возвращает seenIds с добавленными ID ленты. Записывает их pushRecent.
+function withSeen(seen, urlKey, ids, limit) {
   const cur = new Set(seen[urlKey] || []);
   ids.forEach((i) => i && cur.add(i));
   const arr = Array.from(cur);
   // Усекаем только если реально превысили — для типичных RSS (десятки записей) не сработает.
   // FIFO по порядку добавления (Set сохраняет порядок вставки).
   const cap = Math.max(500, Number(limit) || 5000);
-  seen[urlKey] = arr.length > cap ? arr.slice(-cap) : arr;
-  await chrome.storage.local.set({ seenIds: seen });
+  return { ...seen, [urlKey]: arr.length > cap ? arr.slice(-cap) : arr };
 }
 
 // Ключ записи для скрытия: ссылка на закупку, иначе id. Скрытие сквозное
@@ -238,7 +241,7 @@ export function selectRecent(entries, current, { perFeed = 20, total = 500, hidd
   const totalCap = Math.max(perFeedCap, Number(total) || 500);
   // Дедупликация: одна и та же запись не должна занимать два слота recent.
   // Ключ = feedId + идентификатор записи. Идентификатор — тот же id, которым
-  // markSeen помечает запись виденной (guid || link || title):
+  // withSeen помечает запись виденной (guid || link || title):
   //   - feedId в ключе не даёт записи с одинаковым link из двух лент
   //     (пересекающиеся поиски) выкидывать запись из первой группы;
   //   - id вместо link различает записи без link, но с разными guid.
@@ -291,23 +294,38 @@ export function selectRecent(entries, current, { perFeed = 20, total = 500, hidd
   return { recent, dropped };
 }
 
-export async function pushRecent(entries) {
+// found = { urlKey, ids } — какие записи ленты пометить виденными. Пишем одним
+// set вместе со списком: при нехватке места не сохранится ничего, и следующая
+// проверка найдёт закупки снова. По отдельности виденными они стали бы, а в
+// список не попали. По той же причине здесь же и initialized: иначе после сбоя
+// первого запуска вся лента пришла бы уведомлениями.
+export async function pushRecent(entries, found) {
   const cur = await getState();
   const { recent, dropped } = selectRecent(entries, cur.recent, {
     perFeed: cur.settings.recentPerFeed,
     total: cur.settings.recentLimit,
     hidden: cur.hiddenIds,
   });
-  await chrome.storage.local.set({ recent, droppedUnread: cur.droppedUnread + dropped });
+  const patch = { recent, droppedTotal: cur.droppedTotal + dropped };
+  if (found) {
+    patch.seenIds = withSeen(cur.seenIds, found.urlKey, found.ids, cur.settings.seenLimit);
+    patch.initialized = { ...cur.initialized, [found.urlKey]: true };
+  }
+  await chrome.storage.local.set(patch);
 }
 
-// Пользователь закрыл предупреждение о непоместившихся. Вычитаем показанное ему
-// число, а не обнуляем: фоновая проверка могла добавить новые потери.
+// shownTotal — droppedTotal, который видел пользователь. Запоминаем отметку, а
+// не вычитаем число: повторное нажатие ничего не меняет, а потери, добавленные
+// фоновой проверкой после показа, остаются в предупреждении.
+function dismissedUpTo(cur, shownTotal) {
+  return Math.max(cur.droppedDismissed, Math.min(Number(shownTotal) || 0, cur.droppedTotal));
+}
+
+// Пользователь закрыл предупреждение о непоместившихся.
 // Вызывать через сообщение "dismissDropped" в background.js.
-export async function dismissDropped(count) {
+export async function dismissDropped(shownTotal) {
   const cur = await getState();
-  const left = Math.max(0, cur.droppedUnread - (Number(count) || 0));
-  await chrome.storage.local.set({ droppedUnread: left });
+  await chrome.storage.local.set({ droppedDismissed: dismissedUpTo(cur, shownTotal) });
 }
 
 // Убирает запись из recent и запоминает её ключ, чтобы следующие проверки
@@ -329,8 +347,15 @@ export async function hideRecent(item) {
   await chrome.storage.local.set(next);
 }
 
-export async function clearRecent() {
-  await chrome.storage.local.set({ recent: [], droppedUnread: 0 });
+// «Очистить»: убирает только то, что было показано в момент нажатия. Найденное
+// проверкой, пока операция ждала в очереди, остаётся — пользователь его не видел.
+export async function clearRecent(items, shownTotal) {
+  const shown = Array.isArray(items) ? items : [];
+  const cur = await getState();
+  await chrome.storage.local.set({
+    recent: cur.recent.filter((e) => !shown.some((it) => sameRecentEntry(e, it))),
+    droppedDismissed: dismissedUpTo(cur, shownTotal),
+  });
 }
 
 // Помечает запись прочитанной. Идентификация — та же, что в дедупликации
@@ -385,7 +410,7 @@ export function sameRecentEntry(a, b) {
 // ВНИМАНИЕ: вызывать только через сообщение "resetFeed" в background.js —
 // сброс сериализуется с фоновыми проверками (см. runSerialized там). Прямой
 // вызов из UI гонится с checkFeed: он держит снапшот state в памяти и запишет
-// только что забытые ID обратно в markSeen.
+// только что забытые ID обратно.
 export async function resetFeed(urlKey) {
   if (!urlKey) return false;
   const all = await chrome.storage.local.get(["seenIds", "initialized"]);

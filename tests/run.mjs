@@ -697,13 +697,15 @@ function fixture(name) {
       },
     },
   };
+  const clearAll = () => S.clearRecent(store.recent, store.droppedTotal);
+  const droppedUnread = async () => (await S.getState()).droppedUnread;
   await S.pushRecent([mk("a", 1), mk("a", 2)]);
   await S.hideRecent(mk("a", 1));
   assert(store.recent.length === 1 && store.recent[0].id === "a-2", "hideRecent: запись убрана из хранилища");
   assert(store.hiddenIds.includes("https://zakupki.gov.ru/a/1"), "hideRecent: ключ сохранён в hiddenIds");
   await S.pushRecent([mk("a", 1), mk("a", 4)]);
   assert(store.recent.map((e) => e.id).join(",") === "a-4,a-2", `pushRecent не возвращает скрытую: ${store.recent.map((e) => e.id)}`);
-  await S.clearRecent();
+  await clearAll();
   assert(store.hiddenIds.length === 1, "«Очистить» не забывает скрытые");
   // Старый ключ maxRecent в сохранённых настройках больше не режет список до 50.
   store.settings = { maxRecent: 5 };
@@ -712,18 +714,19 @@ function fixture(name) {
 
   // Непоместившиеся непрочитанные считаются: каждая один раз, прочитанные и
   // скрытые не в счёт. Счётчик живёт до «Понятно» или «Очистить».
-  await S.clearRecent();
+  await clearAll();
   store.hiddenIds = [mk("o0", 0).link];
   await S.pushRecent(batch("o0", 111)); // 1 скрыта, 10 сверх лимита ленты
   for (let f = 1; f < 5; f++) await S.pushRecent(batch(`o${f}`, 100));
-  assert(store.droppedUnread === 10, `сверх лимита ленты не поместились 10: ${store.droppedUnread}`);
+  assert((await droppedUnread()) === 10, `сверх лимита ленты не поместились 10: ${await droppedUnread()}`);
   await S.pushRecent(batch("o5", 7));
   await S.pushRecent(batch("o6", 30, { read: true }));
-  assert(store.recent.length === 500 && store.droppedUnread === 17, `сверх общего лимита — ещё 7: ${store.droppedUnread}`);
+  assert(store.recent.length === 500 && (await droppedUnread()) === 17, `сверх общего лимита — ещё 7: ${await droppedUnread()}`);
   await S.dismissDropped(10);
-  assert(store.droppedUnread === 7, `«Понятно» убирает только показанное число: ${store.droppedUnread}`);
-  await S.clearRecent();
-  assert(store.droppedUnread === 0, "«Очистить» сбрасывает счётчик");
+  await S.dismissDropped(10); // двойное нажатие
+  assert((await droppedUnread()) === 7, `«Понятно» дважды убирает показанное число один раз: ${await droppedUnread()}`);
+  await clearAll();
+  assert(store.recent.length === 0 && (await droppedUnread()) === 0, "«Очистить» сбрасывает счётчик");
 
   // Один адрес двумя строками: включённая вторая не должна теряться молча.
   const rss = "https://zakupki.gov.ru/rss?a=1";
@@ -737,7 +740,7 @@ function fixture(name) {
   // лежат A и B, затем фоновая проверка (pushRecent) добавила C, и только
   // потом пакет отметок дошёл до исполнения. C должен остаться непрочитанным.
   // (Фид «m»: у записей фида «a» часть link'ов уже скрыта выше по сценарию.)
-  await S.clearRecent();
+  await clearAll();
   await S.pushRecent([mk("m", 1), mk("m", 2)]);
   await S.pushRecent([mk("m", 3)]);
   await S.markRecentReadBatch([mk("m", 1), mk("m", 2)]);
@@ -747,7 +750,7 @@ function fixture(name) {
   assert(byId["m-3"].read !== true,
     "markRecentReadBatch: добавленная после клика запись осталась непрочитанной");
   // Пустой или не-массив items ничего не меняет.
-  await S.clearRecent();
+  await clearAll();
   await S.pushRecent([mk("b", 1)]);
   await S.markRecentReadBatch([]);
   await S.markRecentReadBatch(undefined);
@@ -755,11 +758,90 @@ function fixture(name) {
   assert(store.recent.length === 1 && store.recent[0].read !== true,
     "markRecentReadBatch: пустой/не-массив items — без изменений");
   // Старая запись без id сопоставляется по link.
-  await S.clearRecent();
+  await clearAll();
   await S.pushRecent([{ feedId: "l", link: "https://zakupki.gov.ru/l/1", title: "старая" }]);
   await S.markRecentReadBatch([{ feedId: "l", link: "https://zakupki.gov.ru/l/1", title: "другой заголовок" }]);
   assert(store.recent.length === 1 && store.recent[0].read === true,
     "markRecentReadBatch: запись без id сопоставляется по link");
+  delete globalThis.chrome;
+}
+
+// ---- 23. Service worker целиком: проверка ленты через подменные chrome и fetch
+{
+  const store = {};
+  let quota = Infinity;
+  let notified = 0;
+  let onMessage;
+  let xml = "";
+  let gate = Promise.resolve();
+  const size = (o) => Buffer.byteLength(JSON.stringify(o));
+  const event = { addListener() {} };
+  globalThis.chrome = {
+    runtime: {
+      onInstalled: event,
+      onStartup: event,
+      onMessage: { addListener: (fn) => { onMessage = fn; } },
+      getURL: (p) => p,
+      getContexts: async () => [{}],
+      sendMessage: async (m) => ({ ok: true, result: parseFeed(m.xml, m.baseUrl) }),
+    },
+    alarms: { onAlarm: event },
+    notifications: { onClicked: event, create: async () => { notified++; } },
+    action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {} },
+    storage: {
+      local: {
+        async get(keys) {
+          const ks = keys === null ? Object.keys(store) : [].concat(keys);
+          return structuredClone(Object.fromEntries(ks.filter((k) => k in store).map((k) => [k, store[k]])));
+        },
+        // Как в Chrome: не хватает квоты — не записывается ни один ключ.
+        async set(obj) {
+          if (size({ ...store, ...obj }) > quota) throw new Error("Resource::kQuotaBytes quota exceeded");
+          Object.assign(store, structuredClone(obj));
+        },
+      },
+    },
+  };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => { await gate; return new Response(xml); };
+  const S = await import(join(here, "..", "extension", "storage.js"));
+  await import(join(here, "..", "extension", "background.js"));
+  const send = (msg) => new Promise((resolve) => onMessage(msg, {}, resolve));
+  const feedXml = (from, n) => `<?xml version="1.0"?><rss version="2.0"><channel><title>t</title>${Array.from({ length: n }, (_, i) =>
+    `<item><title>${"Поставка ".repeat(40)}</title><guid>g${from + i}</guid></item>`).join("")}</channel></rss>`;
+  store.feeds = [{ id: "a", url: "https://zakupki.gov.ru/rss?q=1", enabled: true }];
+
+  // Места хватает на отметки о виденных, но не на список: закупки не должны
+  // пропасть. Первый запуск — без уведомлений и после сбоя тоже.
+  for (const [name, from, total, notes] of [["первый запуск", 0, 5, 0], ["новые закупки", 100, 10, 4]]) {
+    xml = feedXml(from, 5);
+    quota = size(store) + 2000;
+    const failed = await send({ type: "checkNow" });
+    assert(failed.errors.length === 1, `квота, ${name}: сбой виден как ошибка ленты`);
+    quota = Infinity;
+    await send({ type: "checkNow" });
+    assert((store.recent || []).length === total && notified === notes,
+      `квота, ${name}: после сбоя закупки найдены снова: ${(store.recent || []).length}, уведомлений ${notified}`);
+  }
+
+  // «Очистить» нажато во время проверки: показанное убрано, найденное после — нет.
+  const shown = structuredClone(store.recent || []);
+  const shownTotal = store.droppedTotal;
+  xml = feedXml(1000, 107);
+  let open;
+  gate = new Promise((r) => { open = r; });
+  const checking = send({ type: "checkNow" });
+  const clearing = send({ type: "clearRecent", items: shown, droppedTotal: shownTotal });
+  open();
+  await checking;
+  await clearing;
+  const after = await S.getState();
+  assert(after.recent.length === 100 && after.recent.every((e) => Number(e.id.slice(1)) >= 1000),
+    `«Очистить» во время проверки не стирает новые закупки: ${after.recent.length}`);
+  // 7 новых сверх 100 и 10 показанных: проверка вытеснила их раньше очистки.
+  // Лишнее предупреждение безопаснее пропущенного.
+  assert(after.droppedUnread === 17, `«Очистить» во время проверки не стирает новые потери: ${after.droppedUnread}`);
+  globalThis.fetch = realFetch;
   delete globalThis.chrome;
 }
 

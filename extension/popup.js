@@ -16,7 +16,7 @@ document.addEventListener("DOMContentLoaded", () => scheduleRender());
 // в popup должны сразу отражаться и в нём.
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
-  if ("recent" in changes || "droppedUnread" in changes || "feeds" in changes || "status" in changes || "settings" in changes) scheduleRender();
+  if ("recent" in changes || "droppedTotal" in changes || "droppedDismissed" in changes || "feeds" in changes || "status" in changes || "settings" in changes) scheduleRender();
 });
 
 // render() асинхронный и очищает список перед заполнением: два параллельных
@@ -63,13 +63,22 @@ $("#clear").addEventListener("click", async () => {
   // Через service worker: recent пишут и фоновые проверки (pushRecent), и
   // отметки прочитанности — очистка должна встать в ту же очередь. Badge
   // пересчитывает сам worker (там видны сломанные ленты).
-  const res = await chrome.runtime.sendMessage({ type: "clearRecent" });
+  const res = await chrome.runtime.sendMessage({
+    type: "clearRecent",
+    items: renderedRecent,
+    droppedTotal: renderedDroppedTotal,
+  });
   if (!res || !res.ok) {
     setStatus("Ошибка: " + (res?.error || "неизвестно"));
     return;
   }
   await scheduleRender();
 });
+
+// Что показано в последней отрисовке. «Очистить» и «Понятно» относятся только к
+// этому: найденное фоновой проверкой после нажатия должно остаться.
+let renderedRecent = [];
+let renderedDroppedTotal = 0;
 
 // Снимок непрочитанных записей последней отрисовки. «Отметить всё прочитанным»
 // отправляет именно его, а не свежий getState(): pushRecent мог добавить новые
@@ -88,11 +97,8 @@ $("#read-all").addEventListener("click", async () => {
   await scheduleRender();
 });
 
-// Число из последней отрисовки: убираем только то, что пользователь видел.
-let renderedDropped = 0;
-
 $("#dropped-ok").addEventListener("click", async () => {
-  const res = await chrome.runtime.sendMessage({ type: "dismissDropped", count: renderedDropped });
+  const res = await chrome.runtime.sendMessage({ type: "dismissDropped", droppedTotal: renderedDroppedTotal });
   if (!res || !res.ok) {
     setStatus("Ошибка: " + (res?.error || "неизвестно"));
     return;
@@ -139,10 +145,11 @@ async function render() {
   // кнопка помечает только отрисованное, а не свежий getState().
   let totalUnread = 0;
   const state = await getState();
-  renderedDropped = state.droppedUnread;
-  $("#dropped").hidden = renderedDropped === 0;
+  renderedRecent = state.recent;
+  renderedDroppedTotal = state.droppedTotal;
+  $("#dropped").hidden = state.droppedUnread === 0;
   $("#dropped-text").textContent =
-    `Не поместились в список непрочитанные закупки: ${renderedDropped}. Сами они не вернутся: проверьте поиск на портале.`;
+    `Не поместились в список непрочитанные закупки: ${state.droppedUnread}. Сами они не вернутся: проверьте поиск на портале.`;
   renderedUnread = [];
   for (const item of state.recent) {
     if (!item.read) {

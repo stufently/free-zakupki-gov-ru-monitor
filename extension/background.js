@@ -4,7 +4,6 @@
 
 import {
   getState,
-  markSeen,
   dismissDropped,
   markInitialized,
   pushRecent,
@@ -105,7 +104,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   // и отметки прочитанности; прямой вызов clearRecent из popup вернул бы
   // записи из чужого снапшота. Badge пересчитываем здесь же — после очистки.
   if (msg && msg.type === "clearRecent") {
-    runSerialized(clearRecent)
+    runSerialized(() => clearRecent(msg.items, msg.droppedTotal))
       .then(() => updateBadge())
       .then(() => sendResponse({ ok: true }))
       .catch((e) => sendResponse({ ok: false, error: String(e) }));
@@ -113,7 +112,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   // Пользователь закрыл предупреждение о непоместившихся непрочитанных.
   if (msg && msg.type === "dismissDropped") {
-    runSerialized(() => dismissDropped(msg.count))
+    runSerialized(() => dismissDropped(msg.droppedTotal))
       .then(() => sendResponse({ ok: true }))
       .catch((e) => sendResponse({ ok: false, error: String(e) }));
     return true; // async
@@ -275,7 +274,7 @@ let inFlight = null;
 
 // Единая очередь для проверок и сбросов состояния лент. Сброс из UI гонится с
 // checkFeed: тот держит снапшот state в памяти, и если сброс вклинится между
-// чтением state и markSeen, проверка запишет только что забытые ID обратно —
+// чтением state и pushRecent, проверка запишет только что забытые ID обратно —
 // сброс потеряется, а пользователь ещё и получит уведомление по «забытой»
 // записи. Поэтому сбросы тоже идут через service worker и эту же очередь.
 let queue = Promise.resolve();
@@ -355,25 +354,16 @@ async function checkFeed(feed, state, key) {
   await setFeedStatus(key, { lastItemCount: parsed.items.length });
 
   // Помечаем как инициализированную после ЛЮБОЙ успешной проверки (даже если items=0).
-  if (!wasInitialized) {
-    await markInitialized(key);
-    state.initialized[key] = true;
+  if (fresh.length === 0) {
+    if (!wasInitialized) await markInitialized(key);
+    return [];
   }
 
-  if (fresh.length === 0) return [];
-
-  const ids = fresh.map((it) => it.id);
-  await markSeen(key, ids, state.settings.seenLimit);
-  // Обновляем in-memory snapshot, чтобы повторные ленты с тем же canonical key
-  // в этом проходе не считали те же item'ы fresh снова.
-  state.seenIds[key] = Array.from(new Set([...(state.seenIds[key] || []), ...ids]));
-
-  // Скрытые пользователем закупки помечаем виденными (выше), но не показываем
+  // Скрытые пользователем закупки помечаем виденными (ниже), но не показываем
   // и не уведомляем о них — в том числе когда та же закупка впервые пришла из
   // другой ленты. Фильтруем ДО среза первого запуска: иначе скрытые занимали
   // бы его 10 мест. Снапшот state свежий: скрытие идёт через ту же очередь.
   const visible = withoutHidden(fresh, state.hiddenIds);
-  if (visible.length === 0) return [];
 
   // description целиком НЕ сохраняем: это самое объёмное поле записи.
   // Из него берём только несколько коротких полей (объект закупки, заказчик,
@@ -382,7 +372,7 @@ async function checkFeed(feed, state, key) {
   const enriched = visible.map((it) => ({
     feedId: feed.id,
     feedTitle: feed.title || parsed.channelTitle,
-    // id записи (guid || link || title) — тот же, которым markSeen помечает
+    // id записи (guid || link || title) — тот же, которым withSeen помечает
     // запись виденной. Нужен в recent для честной дедупликации: title без guid
     // схлопывает разные тендеры с одинаковым заголовком.
     id: it.id,
@@ -396,12 +386,14 @@ async function checkFeed(feed, state, key) {
   // Первый запуск: уведомления не показываем (чтобы не сыпать старыми записями
   // всей ленты), но список «Недавних» наполняем — иначе popup до первой
   // настоящей новой записи выглядит пустым и похожим на неработающий.
-  if (!wasInitialized) {
-    await pushRecent(enriched.slice(0, FIRST_RUN_RECENT_CAP));
-    return [];
-  }
-  await pushRecent(enriched);
-  return enriched;
+  // Виденными записи помечаются той же записью в хранилище, что и список.
+  const ids = fresh.map((it) => it.id);
+  await pushRecent(wasInitialized ? enriched : enriched.slice(0, FIRST_RUN_RECENT_CAP), { urlKey: key, ids });
+  // Обновляем in-memory snapshot, чтобы повторные ленты с тем же canonical key
+  // в этом проходе не считали те же item'ы fresh снова.
+  state.initialized[key] = true;
+  state.seenIds[key] = Array.from(seen);
+  return wasInitialized ? enriched : [];
 }
 
 function withPreview(description) {
