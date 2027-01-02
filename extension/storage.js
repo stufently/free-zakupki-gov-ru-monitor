@@ -5,6 +5,8 @@
 //                          (не feed.id!), чтобы при правке URL автоматически считать
 //                          ленту новой и не спамить старыми guid'ами.
 //   recent[]             — последние найденные записи (для popup)
+//   droppedUnread        — сколько непрочитанных не поместилось в recent с тех пор,
+//                          как пользователь закрыл предупреждение об этом
 //   hiddenIds[]          — ключи записей, скрытых пользователем в popup
 //                          (link || id), чтобы они не возвращались
 //   status{urlKey: {..}} — диагностика последней проверки каждой ленты
@@ -15,6 +17,7 @@ const DEFAULTS = {
   seenIds: {},
   initialized: {}, // {urlKey: true} — флаг "первый запуск завершён"
   recent: [],
+  droppedUnread: 0,
   hiddenIds: [],
   // {urlKey: {lastAttemptAt, lastSuccessAt, lastItemCount, lastError:{kind,message,at}}}
   // Без этого фоновые сбои были невидимы: пользователь видел «новых нет»
@@ -88,6 +91,7 @@ export async function getState() {
     seenIds: all.seenIds || DEFAULTS.seenIds,
     initialized: all.initialized || DEFAULTS.initialized,
     recent: all.recent || DEFAULTS.recent,
+    droppedUnread: all.droppedUnread || DEFAULTS.droppedUnread,
     hiddenIds: all.hiddenIds || DEFAULTS.hiddenIds,
     status: all.status || DEFAULTS.status,
     settings: { ...DEFAULTS.settings, ...(all.settings || {}) },
@@ -212,13 +216,23 @@ export function addHiddenKeys(hidden, keys, limit = HIDDEN_LIMIT) {
 // функция — её проверяют тесты, pushRecent только читает и пишет хранилище.
 //   - дедупликация по feedId + (id || link);
 //   - скрытые пользователем записи не попадают в список;
-//   - не больше perFeed записей с одной ленты и total всего.
-//   - непрочитанные сверх perFeed (сводка после выходных) остаются, пока есть место
-//     в total, но не больше UNREAD_PER_FEED с ленты: они уже помечены виденными,
-//     и выброшенная закупка не вернулась бы никогда. Чужие ленты они не вытесняют.
+//   - не больше perFeed записей с одной ленты и total всего;
+//   - непрочитанные сверх perFeed (сводка после выходных) остаются, но не больше
+//     UNREAD_PER_FEED с ленты;
+//   - не хватает total — сначала уходят прочитанные, затем непрочитанные лент,
+//     у которых их больше всего (самые старые). Места делятся поровну.
+// total не растёт вместе с числом непрочитанных: квота chrome.storage.local —
+// 10 МБ на всё, запись занимает около 1 КБ, а seenIds — до 0,5 МБ на ленту.
+// Превышение квоты сорвало бы запись всего списка. Непоместившиеся уже помечены
+// виденными и сами не вернутся, поэтому их число (dropped) видит пользователь.
 export const UNREAD_PER_FEED = 100;
 
-export function mergeRecent(entries, current, { perFeed = 20, total = 500, hidden = [] } = {}) {
+export function mergeRecent(entries, current, options) {
+  return selectRecent(entries, current, options).recent;
+}
+
+// То же, но вместе с числом непрочитанных, которым не хватило места.
+export function selectRecent(entries, current, { perFeed = 20, total = 500, hidden = [] } = {}) {
   const hiddenSet = hidden instanceof Set ? hidden : new Set(hidden);
   const perFeedCap = Math.max(1, Number(perFeed) || 20);
   const totalCap = Math.max(perFeedCap, Number(total) || 500);
@@ -241,9 +255,8 @@ export function mergeRecent(entries, current, { perFeed = 20, total = 500, hidde
   const seen = new Set();
   const counts = new Map();
   const unreadCounts = new Map();
-  const kept = [];
-  const overflow = [];
-  let order = 0;
+  const candidates = [];
+  let dropped = 0;
   for (let entry of [...entries, ...current]) {
     const hk = hiddenKey(entry);
     if (hk && hiddenSet.has(hk)) continue;
@@ -255,25 +268,46 @@ export function mergeRecent(entries, current, { perFeed = 20, total = 500, hidde
     }
     const feedCount = counts.get(entry.feedId) || 0;
     const unread = unreadCounts.get(entry.feedId) || 0;
-    if (feedCount >= perFeedCap && (entry.read || unread >= UNREAD_PER_FEED)) continue;
+    if (feedCount >= perFeedCap && (entry.read || unread >= UNREAD_PER_FEED)) {
+      if (!entry.read) dropped++;
+      continue;
+    }
     counts.set(entry.feedId, feedCount + 1);
     if (!entry.read) unreadCounts.set(entry.feedId, unread + 1);
-    (feedCount < perFeedCap ? kept : overflow).push({ entry, order: order++ });
+    // rank — какая это по свежести запись своей ленты среди таких же
+    // (прочитанных или нет). Отбор по rank и есть деление поровну: сначала
+    // первая запись каждой ленты, потом вторая каждой и так далее.
+    const rank = entry.read ? feedCount - unread : unread;
+    candidates.push({ entry, rank, order: candidates.length });
   }
-  return [...kept, ...overflow]
+  const byPriority = candidates.sort(
+    (a, b) => !!a.entry.read - !!b.entry.read || a.rank - b.rank || a.order - b.order
+  );
+  dropped += byPriority.slice(totalCap).filter((x) => !x.entry.read).length;
+  const recent = byPriority
     .slice(0, totalCap)
     .sort((a, b) => a.order - b.order)
     .map((x) => x.entry);
+  return { recent, dropped };
 }
 
 export async function pushRecent(entries) {
   const cur = await getState();
-  const recent = mergeRecent(entries, cur.recent, {
+  const { recent, dropped } = selectRecent(entries, cur.recent, {
     perFeed: cur.settings.recentPerFeed,
     total: cur.settings.recentLimit,
     hidden: cur.hiddenIds,
   });
-  await chrome.storage.local.set({ recent });
+  await chrome.storage.local.set({ recent, droppedUnread: cur.droppedUnread + dropped });
+}
+
+// Пользователь закрыл предупреждение о непоместившихся. Вычитаем показанное ему
+// число, а не обнуляем: фоновая проверка могла добавить новые потери.
+// Вызывать через сообщение "dismissDropped" в background.js.
+export async function dismissDropped(count) {
+  const cur = await getState();
+  const left = Math.max(0, cur.droppedUnread - (Number(count) || 0));
+  await chrome.storage.local.set({ droppedUnread: left });
 }
 
 // Убирает запись из recent и запоминает её ключ, чтобы следующие проверки
@@ -296,7 +330,7 @@ export async function hideRecent(item) {
 }
 
 export async function clearRecent() {
-  await chrome.storage.local.set({ recent: [] });
+  await chrome.storage.local.set({ recent: [], droppedUnread: 0 });
 }
 
 // Помечает запись прочитанной. Идентификация — та же, что в дедупликации

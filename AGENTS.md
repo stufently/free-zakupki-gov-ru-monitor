@@ -17,7 +17,7 @@ Chrome-расширение (MV3): следит за RSS-лентами поис
   (сеть передаётся параметром, сценарии — в `run.mjs`).
 - `extension/errors.js` — классы ошибок загрузки и `describeError`.
 - `extension/storage.js` — `chrome.storage.local`, `isAllowedFeedUrl` (только https://zakupki.gov.ru и поддомены),
-  «Недавние» (`mergeRecent`: лимит на ленту + общий, скрытые) и скрытые закупки (`hiddenIds`).
+  «Недавние» (`mergeRecent`: лимит на ленту + общий, скрытые; непоместившиеся непрочитанные — `droppedUnread`) и скрытые закупки (`hiddenIds`).
 - `extension/preview.js` — короткие поля закупки из description для подсказки в popup (чистые функции).
 - `extension/{popup,options}.*` — интерфейс; `_locales/` — строки манифеста.
 - `tests/` — `run.mjs` (парсер, Anubis, допуск адресов, подсказка, «Недавние» и скрытие), `check-sw.mjs`

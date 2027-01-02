@@ -16,7 +16,7 @@ document.addEventListener("DOMContentLoaded", () => scheduleRender());
 // в popup должны сразу отражаться и в нём.
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
-  if ("recent" in changes || "feeds" in changes || "status" in changes || "settings" in changes) scheduleRender();
+  if ("recent" in changes || "droppedUnread" in changes || "feeds" in changes || "status" in changes || "settings" in changes) scheduleRender();
 });
 
 // render() асинхронный и очищает список перед заполнением: два параллельных
@@ -88,6 +88,18 @@ $("#read-all").addEventListener("click", async () => {
   await scheduleRender();
 });
 
+// Число из последней отрисовки: убираем только то, что пользователь видел.
+let renderedDropped = 0;
+
+$("#dropped-ok").addEventListener("click", async () => {
+  const res = await chrome.runtime.sendMessage({ type: "dismissDropped", count: renderedDropped });
+  if (!res || !res.ok) {
+    setStatus("Ошибка: " + (res?.error || "неизвестно"));
+    return;
+  }
+  await scheduleRender();
+});
+
 // Перерисовка сохраняет раскрытые группы и прокрутку: иначе скрытие записи
 // в середине длинного списка сворачивало бы всё и уводило наверх.
 // Восстанавливаем и клавиатурный фокус: list.innerHTML = "" сбрасывает его
@@ -127,6 +139,10 @@ async function render() {
   // кнопка помечает только отрисованное, а не свежий getState().
   let totalUnread = 0;
   const state = await getState();
+  renderedDropped = state.droppedUnread;
+  $("#dropped").hidden = renderedDropped === 0;
+  $("#dropped-text").textContent =
+    `Не поместились в список непрочитанные закупки: ${renderedDropped}. Сами они не вернутся: проверьте поиск на портале.`;
   renderedUnread = [];
   for (const item of state.recent) {
     if (!item.read) {

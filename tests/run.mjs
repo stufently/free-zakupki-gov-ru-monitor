@@ -619,6 +619,23 @@ function fixture(name) {
   assert(tight.length === 180 && new Set(tight.map((e) => e.feedId)).size === 17, "при тесном total остаются все 17 лент");
   // Общий потолок.
   assert(S.mergeRecent(recent, [], { perFeed: 20, total: 50 }).length === 50, "общий потолок recentLimit");
+  // Полный список: прочитанные уходят раньше непрочитанных, даже более старых.
+  const batch = (feed, n, extra) => Array.from({ length: n }, (_, i) => mk(feed, i, extra));
+  const perFeedCount = (list) => list.reduce((m, e) => ({ ...m, [e.feedId]: (m[e.feedId] || 0) + 1 }), {});
+  const readFeeds = Array.from({ length: 20 }, (_, f) => batch(`r${f}`, 20, { read: true })).flat();
+  const full = S.mergeRecent(batch("new", 100), [...readFeeds, ...batch("old", 90)], {});
+  const fullCount = perFeedCount(full);
+  assert(full.length === 500 && fullCount.new === 100 && fullCount.old === 90,
+    `полный список: все непрочитанные на месте, ушли прочитанные: new=${fullCount.new} old=${fullCount.old}`);
+  // Непрочитанных больше, чем мест: маленькая лента цела, остальные — поровну,
+  // в каждой остались свежие, порядок прежний.
+  const five = ["b", "c", "d", "e", "f"].flatMap((f) => batch(f, 100));
+  const shared = S.mergeRecent(batch("a", 100), [...five, ...batch("small", 50)], {});
+  const sharedCount = perFeedCount(shared);
+  assert(JSON.stringify(sharedCount) === '{"a":75,"b":75,"c":75,"d":75,"e":75,"f":75,"small":50}',
+    `непрочитанные делят место поровну: ${JSON.stringify(sharedCount)}`);
+  assert(shared[0].id === "a-0" && shared[74].id === "a-74" && shared[75].id === "b-0",
+    "после деления остались свежие записи в прежнем порядке");
   // Дедупликация осталась.
   assert(S.mergeRecent([mk("a", 1)], [mk("a", 1)], {}).length === 1, "дубль по feedId+id отброшен");
   assert(S.mergeRecent([mk("a", 1)], [mk("b", 1, { id: "a-1", link: "https://zakupki.gov.ru/a/1" })], {}).length === 2,
@@ -692,6 +709,21 @@ function fixture(name) {
   store.settings = { maxRecent: 5 };
   await S.pushRecent(Array.from({ length: 8 }, (_, i) => mk("z", i)));
   assert(store.recent.length === 8, `сохранённый maxRecent игнорируется: ${store.recent.length}`);
+
+  // Непоместившиеся непрочитанные считаются: каждая один раз, прочитанные и
+  // скрытые не в счёт. Счётчик живёт до «Понятно» или «Очистить».
+  await S.clearRecent();
+  store.hiddenIds = [mk("o0", 0).link];
+  await S.pushRecent(batch("o0", 111)); // 1 скрыта, 10 сверх лимита ленты
+  for (let f = 1; f < 5; f++) await S.pushRecent(batch(`o${f}`, 100));
+  assert(store.droppedUnread === 10, `сверх лимита ленты не поместились 10: ${store.droppedUnread}`);
+  await S.pushRecent(batch("o5", 7));
+  await S.pushRecent(batch("o6", 30, { read: true }));
+  assert(store.recent.length === 500 && store.droppedUnread === 17, `сверх общего лимита — ещё 7: ${store.droppedUnread}`);
+  await S.dismissDropped(10);
+  assert(store.droppedUnread === 7, `«Понятно» убирает только показанное число: ${store.droppedUnread}`);
+  await S.clearRecent();
+  assert(store.droppedUnread === 0, "«Очистить» сбрасывает счётчик");
 
   // Один адрес двумя строками: включённая вторая не должна теряться молча.
   const rss = "https://zakupki.gov.ru/rss?a=1";

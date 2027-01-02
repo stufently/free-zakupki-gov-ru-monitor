@@ -27,6 +27,18 @@ header button {
 header button:hover { background: #f4f4f4; }
 #status { padding: 6px 12px; font-size: 12px; color: #555; }
 #status:empty { display: none; }
+#dropped {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  font-size: 12px;
+  background: #fff9db;
+  border-bottom: 1px solid #ffe066;
+}
+#dropped[hidden] { display: none; }
+#dropped-text { flex: 1; }
+#dropped button { font-size: 12px; cursor: pointer; }
 ul { list-style: none; margin: 0; padding: 0; }
 /* Прокручивается только общий список. Окно popup Chrome ограничивает
    высотой 600px, поэтому список держим в 480px, а шапка и подвал остаются
@@ -34,6 +46,8 @@ ul { list-style: none; margin: 0; padding: 0; }
    правило "ul" давало max-height и им, и колесо мыши застревало внутри
    группы (issue #24). */
 #recent { max-height: 480px; overflow-y: auto; overscroll-behavior: contain; }
+/* Предупреждение занимает часть этих 600px — иначе появилась бы вторая прокрутка. */
+html:not(.tab) #dropped:not([hidden]) ~ #recent { max-height: 400px; }
 /* Во вкладке (кнопка ⤢) — во всю высоту окна, страница прокручивается сама. */
 html.tab body { width: auto; max-width: 960px; margin: 0 auto; }
 html.tab #recent { max-height: none; overflow: visible; }

@@ -5,6 +5,7 @@
 import {
   getState,
   markSeen,
+  dismissDropped,
   markInitialized,
   pushRecent,
   setFeedStatus,
@@ -106,6 +107,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg && msg.type === "clearRecent") {
     runSerialized(clearRecent)
       .then(() => updateBadge())
+      .then(() => sendResponse({ ok: true }))
+      .catch((e) => sendResponse({ ok: false, error: String(e) }));
+    return true; // async
+  }
+  // Пользователь закрыл предупреждение о непоместившихся непрочитанных.
+  if (msg && msg.type === "dismissDropped") {
+    runSerialized(() => dismissDropped(msg.count))
       .then(() => sendResponse({ ok: true }))
       .catch((e) => sendResponse({ ok: false, error: String(e) }));
     return true; // async
