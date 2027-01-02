@@ -723,8 +723,8 @@ function fixture(name) {
   await S.pushRecent(batch("o6", 30, { read: true }));
   assert(store.recent.length === 500 && (await droppedUnread()) === 17, `сверх общего лимита — ещё 7: ${await droppedUnread()}`);
   await S.dismissDropped(10);
-  await S.dismissDropped(10); // двойное нажатие
-  assert((await droppedUnread()) === 7, `«Понятно» дважды убирает показанное число один раз: ${await droppedUnread()}`);
+  await S.dismissDropped(3); // запоздавшее нажатие со старым числом
+  assert((await droppedUnread()) === 7, `повторное «Понятно» не убирает лишнего и не возвращает закрытое: ${await droppedUnread()}`);
   await clearAll();
   assert(store.recent.length === 0 && (await droppedUnread()) === 0, "«Очистить» сбрасывает счётчик");
 
@@ -813,16 +813,26 @@ function fixture(name) {
 
   // Места хватает на отметки о виденных, но не на список: закупки не должны
   // пропасть. Первый запуск — без уведомлений и после сбоя тоже.
-  for (const [name, from, total, notes] of [["первый запуск", 0, 5, 0], ["новые закупки", 100, 10, 4]]) {
-    xml = feedXml(from, 5);
+  // В список первого запуска идут 10 из 12, но виденными становятся все: повторная
+  // проверка ничего не добавляет.
+  for (const [name, from, n, total, notes] of [["первый запуск", 0, 12, 10, 0], ["новые закупки", 100, 5, 15, 4]]) {
+    xml = feedXml(from, n);
     quota = size(store) + 2000;
     const failed = await send({ type: "checkNow" });
     assert(failed.errors.length === 1, `квота, ${name}: сбой виден как ошибка ленты`);
     quota = Infinity;
     await send({ type: "checkNow" });
+    await send({ type: "checkNow" });
     assert((store.recent || []).length === total && notified === notes,
       `квота, ${name}: после сбоя закупки найдены снова: ${(store.recent || []).length}, уведомлений ${notified}`);
   }
+
+  // Скрытая закупка в список не идёт, но виденной становится.
+  store.hiddenIds = ["g500"];
+  xml = feedXml(500, 1);
+  await send({ type: "checkNow" });
+  assert(Object.values(store.seenIds || {}).flat().includes("g500"), "скрытая закупка помечена виденной");
+  store.hiddenIds = [];
 
   // «Очистить» нажато во время проверки: показанное убрано, найденное после — нет.
   const shown = structuredClone(store.recent || []);
@@ -838,9 +848,9 @@ function fixture(name) {
   const after = await S.getState();
   assert(after.recent.length === 100 && after.recent.every((e) => Number(e.id.slice(1)) >= 1000),
     `«Очистить» во время проверки не стирает новые закупки: ${after.recent.length}`);
-  // 7 новых сверх 100 и 10 показанных: проверка вытеснила их раньше очистки.
+  // 7 новых сверх 100 и 15 показанных: проверка вытеснила их раньше очистки.
   // Лишнее предупреждение безопаснее пропущенного.
-  assert(after.droppedUnread === 17, `«Очистить» во время проверки не стирает новые потери: ${after.droppedUnread}`);
+  assert(after.droppedUnread === 22, `«Очистить» во время проверки не стирает новые потери: ${after.droppedUnread}`);
   globalThis.fetch = realFetch;
   delete globalThis.chrome;
 }
